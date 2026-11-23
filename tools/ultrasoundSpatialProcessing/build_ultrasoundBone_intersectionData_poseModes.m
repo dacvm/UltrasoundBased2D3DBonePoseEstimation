@@ -20,7 +20,7 @@ clear; clc;
 % Coordinate-frame convention used throughout this script:
 %   p_target = T_source_target * p_source
 % For example, T_image_ref maps an image-frame point into the ref frame.
-% Transform chains are composed from right to left. Therefore
+% Transform chains are composed from right to left. Therefore   
 % T_image_ref = T_probe_ref * T_image_probe first maps image -> probe, then
 % probe -> ref. The word "global" below refers to the tracking-system frame.
 
