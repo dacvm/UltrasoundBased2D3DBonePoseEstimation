@@ -68,7 +68,6 @@ acs = loadAndValidateAcs(acs_mat_path);
 
 % Keep processing and display choices inside the script so the JSON only
 % contains values that normally change between datasets.
-pcfitsphere_max_distance_fraction = 0.05;
 bonepin_axis_scale_fraction       = 0.50;
 bone_axis_scale_fraction          = 0.15;
 png_resolution_dpi                = 300;
@@ -81,10 +80,8 @@ markerstls = struct( ...
     'name', {}, ...
     'path', {}, ...
     'mesh', {}, ...
-    'pointcloud', {}, ...
-    'sphere', {}, ...
     'sphere_radius', {}, ...
-    'sphere_mean_error', {}, ...
+    'sphere_fit_rms', {}, ...
     'centroid', {}, ...
     'bonepin_index', {}, ...
     'marker_number', {});
@@ -103,54 +100,23 @@ for idx_bonepin = 1:numel(bonepin_specs)
         current_mesh = stlread(current_markerstl_path);
         validateStlMesh(current_mesh, current_markerstl_path);
 
-        % Treat the STL vertices as point samples because pcfitsphere works
-        % with a pointCloud rather than a triangulation object.
-        current_points = current_mesh.Points;
-        current_pointcloud = pointCloud(current_points);
-
-        % Scale the sphere inlier tolerance to the current marker size so
-        % the same internal fraction works for differently sized meshes.
-        current_mesh_size = max(current_points, [], 1) - min(current_points, [], 1);
-        current_max_distance = max(current_mesh_size) * pcfitsphere_max_distance_fraction;
-        if ~isfinite(current_max_distance) || current_max_distance <= 0
-            error('preprocess_markerstls:InvalidMarkerExtent', ...
-                'Marker STL has no usable spatial extent: %s', current_markerstl_path);
-        end
-
-        % Fit the marker sphere and add the source path to any fitting error,
-        % which helps users identify the configuration entry that failed.
-        try
-            [current_sphere, ~, ~, current_mean_error] = ...
-                pcfitsphere(current_pointcloud, current_max_distance);
-        catch sphere_error
-            error('preprocess_markerstls:SphereFitFailed', ...
-                'Could not fit a sphere to marker STL "%s". Reason: %s', ...
-                current_markerstl_path, sphere_error.message);
-        end
-
-        % Reject an unusable fit before it can create an invalid rigid-body
-        % transform that would be harder to diagnose later.
-        if isempty(current_sphere) ...
-                || ~isfinite(current_sphere.Radius) ...
-                || current_sphere.Radius <= 0 ...
-                || any(~isfinite(current_sphere.Center))
-            error('preprocess_markerstls:InvalidSphereFit', ...
-                'Sphere fitting returned an invalid model for marker STL: %s', ...
-                current_markerstl_path);
-        end
+        % Fit a sphere to all STL vertices by least squares. The marker
+        % meshes are clean, complete spheres, so every vertex is a useful
+        % sample. Unlike the earlier RANSAC fit (pcfitsphere), this fit has
+        % no random step: the same mesh always gives the same centre, and
+        % these centres agreed better with the QTM-measured marker shape.
+        [current_center, current_radius, current_fit_rms] = fitSphereLeastSquares(current_mesh.Points);
 
         % Save the loaded and calculated marker information for rigid-body
         % construction, diagnostics, and the final shared display.
         markerstls(idx_markerstl).name = bonepin_specs(idx_bonepin).marker_names{current_marker_number};
         markerstls(idx_markerstl).path = current_markerstl_path;
         markerstls(idx_markerstl).mesh = current_mesh;
-        markerstls(idx_markerstl).pointcloud = current_pointcloud;
-        markerstls(idx_markerstl).sphere = current_sphere;
-        markerstls(idx_markerstl).sphere_radius = current_sphere.Radius;
-        markerstls(idx_markerstl).sphere_mean_error = current_mean_error;
-        markerstls(idx_markerstl).centroid = current_sphere.Center;
-        markerstls(idx_markerstl).bonepin_index = idx_bonepin;
-        markerstls(idx_markerstl).marker_number = current_marker_number;
+        markerstls(idx_markerstl).sphere_radius  = current_radius;
+        markerstls(idx_markerstl).sphere_fit_rms = current_fit_rms;
+        markerstls(idx_markerstl).centroid       = current_center;
+        markerstls(idx_markerstl).bonepin_index  = idx_bonepin;
+        markerstls(idx_markerstl).marker_number  = current_marker_number;
     end
 end
 
@@ -166,6 +132,9 @@ bonepins = struct( ...
     'marker_names', {}, ...
     'marker_paths', {}, ...
     'marker_centroids', {}, ...
+    'marker_radii', {}, ...
+    'marker_fit_rms', {}, ...
+    'marker_fit_method', {}, ...
     'origin', {}, ...
     'base_axes', {}, ...
     'T_pin_CT', {});
@@ -194,9 +163,15 @@ for idx_bonepin = 1:numel(bonepin_specs)
     bonepins(idx_bonepin).marker_names = bonepin_specs(idx_bonepin).marker_names;
     bonepins(idx_bonepin).marker_paths = bonepin_specs(idx_bonepin).marker_paths;
     bonepins(idx_bonepin).marker_centroids = current_marker_centroids;
-    bonepins(idx_bonepin).origin = current_rigidbody_transform(1:3, 4);
-    bonepins(idx_bonepin).base_axes = current_rigidbody_transform(1:3, 1:3);
-    bonepins(idx_bonepin).T_pin_CT = current_rigidbody_transform;
+
+    % Keep the sphere-fit quality and method so a later reader can tell
+    % which fit produced this file and spot a badly segmented marker.
+    bonepins(idx_bonepin).marker_radii      = [markerstls(current_marker_indices).sphere_radius];
+    bonepins(idx_bonepin).marker_fit_rms    = [markerstls(current_marker_indices).sphere_fit_rms];
+    bonepins(idx_bonepin).marker_fit_method = 'leastSquares';
+    bonepins(idx_bonepin).origin            = current_rigidbody_transform(1:3, 4);
+    bonepins(idx_bonepin).base_axes         = current_rigidbody_transform(1:3, 1:3);
+    bonepins(idx_bonepin).T_pin_CT          = current_rigidbody_transform;
 end
 
 %% LOAD BONE MESHES AND BUILD THEIR ACS TRANSFORMS
@@ -240,9 +215,7 @@ end
 
 % Prepare one visible figure so users can inspect every CT-space input and
 % coordinate system together before using the exported results.
-fig1 = figure( ...
-    'Name', 'Preprocessed Bone and Bone-Pin Setup', ...
-    'Color', 'white');
+fig1 = figure('Name', 'Preprocessed Bone and Bone-Pin Setup', 'Color', 'white');
 ax1 = axes('Parent', fig1);
 axis(ax1, 'equal');
 hold(ax1, 'on');
@@ -290,10 +263,11 @@ for idx_markerstl = 1:numel(markerstls)
     % Scale and move a unit sphere to display the fit without hiding the
     % original marker mesh underneath it.
     [unit_sphere_x, unit_sphere_y, unit_sphere_z] = sphere(32);
-    current_sphere      = markerstls(idx_markerstl).sphere;
-    fitted_sphere_x     = unit_sphere_x * current_sphere.Radius + current_sphere.Center(1);
-    fitted_sphere_y     = unit_sphere_y * current_sphere.Radius + current_sphere.Center(2);
-    fitted_sphere_z     = unit_sphere_z * current_sphere.Radius + current_sphere.Center(3);
+    current_radius      = markerstls(idx_markerstl).sphere_radius;
+    current_center      = markerstls(idx_markerstl).centroid;
+    fitted_sphere_x     = unit_sphere_x * current_radius + current_center(1);
+    fitted_sphere_y     = unit_sphere_y * current_radius + current_center(2);
+    fitted_sphere_z     = unit_sphere_z * current_radius + current_center(3);
     fitted_sphere_color = marker_colors(idx_markerstl, :) * 0.35 + [1 1 1] * 0.65;
     surf(ax1, ...
         fitted_sphere_x, ...

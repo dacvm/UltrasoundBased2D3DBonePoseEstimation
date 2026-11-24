@@ -66,7 +66,7 @@ The ACS implementation and its supporting documentation are in `functions/extern
 
 ## Processing workflow
 
-1. **Load marker meshes, fit spheres, and find centroids.** Each marker STL is read with `stlread`. Its vertices are converted to a point cloud and fitted with `pcfitsphere`. The fitted sphere center is used as the marker centroid.
+1. **Load marker meshes, fit spheres, and find centroids.** Each marker STL is read with `stlread`, and a sphere is fitted to all its vertices with `functions/geometry/fitSphereLeastSquares.m` (an algebraic first guess refined by least squares on the point-to-surface distance). The fitted sphere center is used as the marker centroid. The fit has no random step, so the same meshes always give the same centroids. It replaced the earlier RANSAC fit (`pcfitsphere`), which moved a centroid by about 0.2 mm (up to 1 mm) between runs and agreed less well with the marker shape measured by Qualisys.
 
 2. **Define the bone-pin rigid bodies.** The four centroids for each pin are arranged in the fixed marker order and passed to `functions/geometry/estimateRBfrom3Points_v2.m`. The function creates a right-handed 4-by-4 transform: marker 1 is the origin, marker 2 contributes the X direction, marker 3 contributes the Y direction, and marker 4 is kept as an additional diagnostic point.
 
@@ -74,7 +74,7 @@ The ACS implementation and its supporting documentation are in `functions/extern
 
 4. **Store the processed data in structures.** The main structures are:
 
-   - `markerstls`: one record per marker, containing its name, source path, STL mesh, point cloud, fitted sphere, radius, fitting error, and centroid. The config-driven script also stores the bone-pin index and marker number.
+   - `markerstls`: one record per marker, containing its name, source path, STL mesh, fitted radius, fit RMS, and centroid. The config-driven script also stores the bone-pin index and marker number.
    - `bonepins`: one record per bone pin, containing its identity, marker names and paths, marker centroids, origin, rotation axes, and `T_pin_CT`.
    - `bones`: one record per bone, containing its identity, source path, STL mesh, and `T_bone_CT`.
 
@@ -99,7 +99,15 @@ This definition must be identical in the user's motion-capture system. The marke
 
 3. Inspect the generated MAT, FIG, and PNG files in `tools/ctkneePostProcess/outputs/`. Relative paths in the JSON are resolved from `tools/ctkneePostProcess/configs/`; therefore, the default `../outputs` setting selects the tool-local output folder.
 
-The scripts add the `functions` directory and its subdirectories to the MATLAB path automatically. The workflow uses MATLAB mesh and point-cloud functionality, including `stlread`, `pointCloud`, and `pcfitsphere`.
+The scripts add the `functions` directory and its subdirectories to the MATLAB path automatically. The workflow uses `stlread` and base MATLAB for the sphere fits.
+
+The sphere-fit unit tests live next to the tool and run with:
+
+```matlab
+runtests('tools/ctkneePostProcess/tests')
+```
+
+Changing the marker centroids also changes `T_pin_CT`. Keep earlier MAT files (for example under a different `output.base_name`) when existing recordings or Qualisys rigid-body definitions were built from them.
 
 ## Output MAT-file structure
 
@@ -162,6 +170,9 @@ Each element represents one bone-pin rigid body constructed from four spherical 
 | `marker_names` | 1-by-4 cell array containing the configured marker names in the fixed order marker 1 through marker 4. |
 | `marker_paths` | 1-by-4 cell array containing the absolute source STL path for each marker. |
 | `marker_centroids` | 3-by-4 matrix of fitted marker centers in CT coordinates. Each column corresponds to the same position in `marker_names` and `marker_paths`. |
+| `marker_radii` | 1-by-4 fitted sphere radius per marker (about 7.1 mm for the current markers). |
+| `marker_fit_rms` | 1-by-4 RMS distance between each marker's mesh vertices and its fitted sphere. Values well above about 0.15 mm suggest a badly segmented marker. |
+| `marker_fit_method` | Sphere-fit method that produced the centroids, currently `'leastSquares'`. Files without this field came from the older RANSAC fit. |
 | `origin` | 3-by-1 position of the bone-pin origin in CT coordinates. It is marker 1's fitted centroid and equals `T_pin_CT(1:3,4)`. |
 | `base_axes` | 3-by-3 rotation matrix whose columns are the bone-pin frame's local X, Y, and Z axes expressed in CT coordinates. It equals `T_pin_CT(1:3,1:3)`. |
 | `T_pin_CT` | 4-by-4 homogeneous transform describing the bone-pin frame in CT coordinates. It maps points from local pin coordinates into CT coordinates. |
