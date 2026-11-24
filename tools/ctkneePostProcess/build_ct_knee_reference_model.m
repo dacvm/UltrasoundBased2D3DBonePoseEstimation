@@ -73,6 +73,11 @@ configuration      = readJsonConfiguration(configuration_path);
 [bonepin_specs, bone_specs, acs_mat_path, output_paths] = ...
     prepareConfiguration(configuration, fileparts(configuration_path));
 
+% The user decides in the config whether this run writes the MAT file. A
+% trial run can then be inspected in the figure without overwriting a
+% model that later steps already depend on.
+save_result = configuration.output.save_result;
+
 % The ACS file is read before the slower mesh work starts, so a broken MAT
 % file stops the run straight away with a clear message.
 acs = loadAndValidateAcs(acs_mat_path);
@@ -410,19 +415,22 @@ drawnow;
 
 %% EXPORT THE RESULTS AND DISPLAY
 
-% With the model checked visually, the results are saved. Only the two
-% public structs go into the MAT file, and version 7.3 is used because
-% large meshes can exceed the size limit of the older MAT format.
-save(output_paths.mat_file, 'bones', 'bonepins', '-v7.3');
-
 % The figure is saved both as an editable MATLAB figure and as a
 % high-resolution image, matching the display that stays open on screen.
 savefig(fig1, output_paths.fig_file);
 exportgraphics(fig1, output_paths.png_file, 'Resolution', png_resolution_dpi);
-
-% Finally, every output path is printed so the user can find the files
-% straight away.
-fprintf('Saved preprocessing results:\n');
-fprintf('  MAT: %s\n', output_paths.mat_file);
+fprintf('Saved preprocessing display:\n');
 fprintf('  FIG: %s\n', output_paths.fig_file);
 fprintf('  PNG: %s\n', output_paths.png_file);
+
+% The bones and bonepins structs always stay in the workspace, but the MAT
+% file is only written when the config asks for it. Only the two public
+% structs go into it, and version 7.3 is used because large meshes can
+% exceed the size limit of the older MAT format.
+if save_result
+    save(output_paths.mat_file, 'bones', 'bonepins', '-v7.3');
+    fprintf('Saved preprocessing results:\n');
+    fprintf('  MAT: %s\n', output_paths.mat_file);
+else
+    fprintf('MAT file not saved (output.save_result is false).\n');
+end

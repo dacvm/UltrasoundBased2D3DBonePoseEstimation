@@ -90,7 +90,7 @@ This definition must be identical in the user's motion-capture system. The marke
 
 ## Running the project
 
-1. Copy `tools/ctkneePostProcess/configs/preprocess_markerstls_config.json` to `preprocess_markerstls_config.local.json` in the same folder (first time only), then edit the local copy and set the marker directory, bone directory, filenames, ACS MAT filename, and output directory.
+1. Copy `tools/ctkneePostProcess/configs/preprocess_markerstls_config.json` to `preprocess_markerstls_config.local.json` in the same folder (first time only), then edit the local copy and set the marker directory, bone directory, filenames, ACS MAT filename, and output directory. Set `output.save_result` to `false` for a trial run that shows and saves the figure but does not write (or overwrite) the MAT file.
 2. Run the recommended script from MATLAB:
 
    ```matlab
@@ -111,7 +111,7 @@ Changing the marker centroids also changes `T_pin_CT`. Keep earlier MAT files (f
 
 ## Output MAT-file structure
 
-The script writes a MATLAB v7.3 MAT-file to the configured `output.directory`. With the supplied configuration, the output is `tools/ctkneePostProcess/outputs/kneephantom_bones_and_bonepins.mat`; the filename comes from `output.base_name`.
+When `output.save_result` is `true`, the script writes a MATLAB v7.3 MAT-file to the configured `output.directory`. The FIG and PNG files are always written. With the supplied configuration, the output is `tools/ctkneePostProcess/outputs/kneephantom_bones_and_bonepins.mat`; the filename comes from `output.base_name`.
 
 The MAT-file contains two struct arrays:
 
