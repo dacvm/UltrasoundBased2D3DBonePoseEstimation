@@ -1,10 +1,10 @@
 {
   "input": {
-    "acquisitionDirectory": "D:/Documents/BELANDA/SonoSkin/data/dennis_data/2026-09-15_phantomstaticagain/measurement_01",
+    "acquisitionDirectory": "D:/Documents/BELANDA/SonoSkin/data/dennis_data/2026-11-19-phantomRadboudumc/measurement_05",
     "fcalConfigFilePath": "../../../data",
-    "fcalConfigFileName": "PlusDeviceSet_fCal_Epiphan_NDIPolaris_UTNML__20260915_141242.xml",
-    "ctPostProcessedMatFilePath": "../../ctkneePostProcess/outputs/kneephantom",
-    "ctPostProcessedMatFileName": "kneephantom_bones_and_bonepins.mat"
+    "fcalConfigFileName": "PlusDeviceSet_fCal_Epiphan_NDIPolaris_UTNML__20261118_134915.xml",
+    "ctPostProcessedMatFilePath": "../../ctkneePostProcess/outputs",
+    "ctPostProcessedMatFileName": "kneephantom_bones_and_bonepins_lsq.mat"
   },
   "pinSelection": {
     "F": "PRO",

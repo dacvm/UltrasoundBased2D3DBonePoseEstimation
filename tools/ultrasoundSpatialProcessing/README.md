@@ -25,9 +25,16 @@ The script stops with a "Local config not found" error if the local copy is miss
 
 This workflow was developed for static and flexion knee-phantom experiments. A similar setup can be used with a cadaver leg. It requires femur and tibia bone pins with optical markers, a fixed reference rigid body, a tracked ultrasound probe, static snapshots or kinematic sequences, and a CT scan of the bones, pins, and markers.
 
-Each Plus sequence file stores ultrasound images with tracked probe and reference poses. Its paired Qualisys CSV stores reference and bone-pin poses. fCal connects image coordinates to probe coordinates, while the processed CT data connects each bone mesh to its pin.
+Each Plus sequence file stores ultrasound images with tracked probe and reference poses. Its paired Qualisys CSV stores the reference pose and the raw labelled markers of each bone pin. fCal connects image coordinates to probe coordinates, while the processed CT data connects each bone mesh to its pin markers.
 
-Qualisys and CT preparation must use matching rigid-body definitions. Different marker order, pin names, axes, or handedness will misalign the bones and images.
+### Where each pose comes from
+
+| Pose | Source |
+| --- | --- |
+| Probe and reference | QTM's 6DOF pose. Their QTM templates match the NDI tool files that fCal was calibrated with. |
+| Bone pins | Our own fit, always: the CT marker centres are fitted onto the raw markers QTM measured in that CSV row (`helpers/estimatePinPoseFromMarkers.m`). There is no setting for this. |
+
+The pin pose does not use QTM's 6DOF pose because QTM computes it by fitting a hand-entered marker template. If that template differs from the CT marker geometry, the bone is silently rotated: in the 2026-11-18 data a 3.8 mm template error rotated the femur 4.9°, which moved its surface 7–13 mm at the images. Fitting the CT centres directly makes the pin pose depend only on the CT model and the cameras, so the QTM pin template no longer matters. Marker labels must still match the CT marker names (`C_F_PRO_1` ↔ `C_F_PRO_1.stl`), because markers are paired by name.
 
 ## Required input data
 
@@ -54,7 +61,7 @@ MHA and CSV names are sorted separately and paired by position. Every nonempty f
 | Static | `average`, `first`, `last` | Zero or more pairs; every MHA contains exactly one packet and its CSV exactly one row. |
 | Kinematic | `perDataRow` | At most one pair; the MHA packet count must equal the CSV row count. |
 
-MHA packet `n` is coupled to CSV row `n` before validity checks. Every CSV must contain `B_N_REF`, `B_N_PRB` and the selected femur and tibia pin rigid bodies.
+MHA packet `n` is coupled to CSV row `n` before validity checks. Every CSV must contain `B_N_REF`, `B_N_PRB` and the selected femur and tibia pin rigid bodies. For each selected pin it must also contain the raw marker columns `<label>_x`, `_y`, `_z` and `_res` (for example `C_F_PRO_1_x`), written by the acquisition app since November 2026. Older CSVs without them stop with an error naming the file. A pin pose needs all four markers in that row; otherwise the pose is invalid and its status says how many were visible.
 
 Static mode omits packets with invalid probe or reference tracking and reduces only valid Qualisys reference/pin pairs. Kinematic mode preserves every time index; unusable images or transforms remain aligned with `isValid = false` and an explanatory status.
 
@@ -68,7 +75,7 @@ Provide an fCal/PLUS XML file containing exactly one `ImageToProbe` transform. T
 
 ### Post-processed CT scan data
 
-Provide a MAT file containing `bones` and `bonepins`, produced by the sibling [Knee Phantom Processing tool](../ctkneePostProcess/README.md). It supplies the CT meshes, anatomical bone frames, and CT-side pin frames. Use data from the same physical pins and markers as the ultrasound experiment.
+Provide a MAT file containing `bones` and `bonepins`, produced by the sibling [Knee Phantom Processing tool](../ctkneePostProcess/README.md). It supplies the CT meshes, anatomical bone frames, CT-side pin frames, and the CT marker centres (`marker_names`, `marker_centroids`) that the pin fit uses. Use data from the same physical pins and markers as the ultrasound experiment. The current model is `kneephantom_bones_and_bonepins_lsq.mat`, whose marker centres come from a least-squares sphere fit.
 
 ### Pose-mode configuration
 
@@ -104,11 +111,11 @@ Directory paths may be absolute or relative. Relative paths resolve from the con
 1. **Read and align pairs.** Find, sort, pair, and validate MHA/CSV files using the mode-specific rules. Check the QTM residuals of every CSV row against `qualityRule`.
 2. **Place ultrasound planes.** Combine `ImageToProbe` with tracked probe and reference poses. Static mode omits unusable planes; kinematic mode preserves their rows and statuses.
 3. **Load CT data.** Load `bones` and `bonepins`, then select the configured pins.
-4. **Calculate bone poses.** First calculate each pin pose relative to the reference. Reduce valid poses for `average`, `first`, or `last`, or retain the aligned series for `perDataRow`.
+4. **Calculate bone poses.** Fit each pin's CT marker centres onto the row's measured markers, then express that pin pose relative to the reference. Reduce valid poses for `average`, `first`, or `last`, or retain the aligned series for `perDataRow`.
 5. **Calculate intersections.** Transform the matching CT mesh with `T_CT_ref`, intersect it with each finite image plane, and retain the raw result plus faces within 25 degrees of the probe-facing direction.
 6. **Review results.** Use the established browser for static poses or the synchronized time-row browser for kinematic data.
 
-After step 5 the script prints a QTM quality table: per source folder, the number of rows, how many are flagged by the marker rule, the body rule or a missing value, and the most frequent cause. It then prints one line per bone pose.
+After step 5 the script prints a QTM quality table: per source folder, the number of rows, how many are flagged by the marker rule, the body rule or a missing value, and the most frequent cause. It then prints one line per bone pose, and one line per bone summarising `markerCTFit` (see [Marker fit to the CT model](#marker-fit-to-the-ct-model)).
 
 ### QTM quality labels
 
@@ -134,6 +141,27 @@ Every `quality` field has the same four parts:
 | `rowsFlagged` | scalar | How many of those rows had at least one problem. |
 
 A value exactly at a limit passes. A missing value (marker not tracked, or no body residual in the CSV) fails with its own reason. Older CSVs without residual columns are therefore flagged in every row.
+
+### Marker fit to the CT model
+
+Every bone pose also carries `markerCTFit`. It describes how well the pin markers QTM measured match the CT model:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `rmsMm` | scalar | Overall gap between the CT marker centres and the measured markers after the fit (mm). |
+| `markerResidualsMm` | 4 x 1 | Gap per marker, marker order 1-4 (mm). |
+| `rotationDifferenceDeg` | scalar | Rotation between our pin pose (CT centres) and QTM's pin pose (QTM template), degrees; NaN if QTM had no pose. |
+
+An averaged pose keeps the worst value over its rows: the maximum `rmsMm`, the maximum `rotationDifferenceDeg`, and the maximum of each marker in `markerResidualsMm`. Fields are `NaN` when no fit was possible.
+
+`quality` and `markerCTFit` answer different questions:
+
+- `quality` asks whether the cameras saw the markers clearly. It never looks at the CT, has agreed limits, and flags rows.
+- `markerCTFit` asks whether the measured markers match the CT model, and whether QTM's template agrees with it. It only describes the pose and never flags, removes or weights anything, because no limit was agreed in advance.
+
+Each can look fine while the other does not. A marker bent after the CT scan passes `quality` but raises `rmsMm`. A noisy marker can fail `quality` while still matching the CT shape.
+
+`rotationDifferenceDeg` is also a quick check of which template QTM had loaded. It is the size of the single rotation from QTM's pin pose to ours, without direction and ignoring any shift. Expect about 0.4–0.8° for the 2026-11-19 measurements 05–07, because QTM still held the older (RANSAC) marker centres. Expect about 0.01° once the least-squares centres are loaded into QTM.
 
 ## Running the project
 
@@ -313,7 +341,7 @@ validBonePoses
 | --- | --- | --- |
 | `T_CT_ref` | 4 x 4 | CT-to-`ref` transform. Apply it to `meshCT.Points` to place the mesh in the same frame as the image planes. |
 | `T_bone_ref` | 4 x 4 | Anatomical-bone-frame to `ref` transform. Do **not** apply it to mesh points. |
-| `T_pin_ref` | 4 x 4 | Tracked bone-pin to `ref` transform. |
+| `T_pin_ref` | 4 x 4 | Bone-pin to `ref` transform, from the fit of the CT marker centres onto the measured markers. |
 | `sourceIndex` | scalar | Raw row index in its source group. An averaged pose keeps the value of its template row. |
 | `snapshotIndex`, `sequenceIndex` | scalar | Source-folder and MHA/CSV pair indices. |
 | `packetIndex`, `rigidBodyRowIndex` | scalar | Coupled MHA packet and CSV row indices. |
@@ -321,6 +349,7 @@ validBonePoses
 | `sourceSampleCount` | scalar | Number of valid rows averaged (`average`), or `1` for a single row. |
 | `isValid`, `status` | logical, char | Whether the pose is usable, and why not. |
 | `quality` | struct | QTM quality label of `B_N_REF` and this bone's pin, over every CSV row the pose is built from (all averaged rows for `average`). See [QTM quality labels](#qtm-quality-labels). |
+| `markerCTFit` | struct | How well the measured pin markers match the CT model: `rmsMm`, `markerResidualsMm` (4 x 1) and `rotationDifferenceDeg`. Worst value over the averaged rows for `average`. Description only. See [Marker fit to the CT model](#marker-fit-to-the-ct-model). |
 
 To find the pose for a snapshot record: in static modes, take the single `data` record of the bone with the same `bone` code. In `perDataRow`, match `snapshotIndex`, `sequenceIndex`, and `rigidBodyRowIndex` with the plane's values.
 
@@ -330,6 +359,8 @@ To find the pose for a snapshot record: in static modes, take the single `data` 
 - A static pair has anything other than one packet and one CSV row.
 - A kinematic folder has multiple pairs, or its packet and CSV row counts differ.
 - A CSV is missing `B_N_REF`, `B_N_PRB` or a rigid body implied by `pinSelection`.
+- A CSV has no raw marker columns for a selected pin (recorded before November 2026).
+- A pin marker was not tracked in a row, so its pose is invalid (all four markers are required).
 - The local config has no `qualityRule` section, or a limit is missing, zero or negative. Copy the section from the template.
 - A source-folder name lacks `femur` or `tibia`.
 - `bonePoseMode` does not match the acquisition layout.
