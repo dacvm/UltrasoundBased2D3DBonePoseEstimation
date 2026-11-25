@@ -38,16 +38,21 @@ function rowQuality = checkRigidBodyQuality(rigidBodyRow, bodyNames, qualityRule
 %                A value exactly at a limit passes; only larger values fail.
 %                A missing value fails, because the cameras did not see it.
 
+% Both outputs start empty but with their final fields, so problems and body
+% results can be appended one by one and still form proper struct arrays.
 emptyIssues = struct('source', {}, 'kind', {}, 'valueMm', {}, 'limitMm', {}, 'reason', {});
 rowQuality  = struct('bodyName', {}, 'passed', {}, 'reasons', {}, 'issues', {});
 
+% Each body is judged on its own, so a noisy femur marker ends up only in the
+% femur pin's result and later steps can ignore it for tibia records.
 for bodyIndex = 1:numel(bodyNames)
     bodyName   = bodyNames{bodyIndex};
     bodyRecord = rigidBodyRow.(bodyName){1};
     issues     = emptyIssues;
 
-    % Body residual: NaN means QTM did not fit the body in this row (or an
-    % older CSV has no residual column). Either way the row can't be trusted.
+    % First the body as a whole. A NaN residual means QTM did not fit the body
+    % in this row (or an older CSV has no residual column), and either way the
+    % row can't be trusted. Otherwise only a residual above the limit fails.
     bodyLimit = qualityRule.maxBodyResidualMm;
     if isnan(bodyRecord.residual)
         issues(end + 1) = makeIssue(bodyName, "missing", NaN, bodyLimit, ...
@@ -57,8 +62,9 @@ for bodyIndex = 1:numel(bodyNames)
             sprintf('%s body residual %.2f mm > %.2f mm', bodyName, bodyRecord.residual, bodyLimit)); %#ok<AGROW>
     end
 
-    % Marker residuals: check every labelled marker of this body. A marker
-    % without a position or residual was not seen by the cameras.
+    % Then each marker on its own, because one bad marker can hide behind an
+    % acceptable body residual. A marker without a position or residual was
+    % not seen by the cameras, which is reported separately from a noisy one.
     markerLimit = qualityRule.maxMarkerResidualMm;
     for markerIndex = 1:numel(bodyRecord.markerLabels)
         markerLabel    = bodyRecord.markerLabels{markerIndex};
@@ -74,8 +80,9 @@ for bodyIndex = 1:numel(bodyNames)
         end
     end
 
-    % Starting from an empty 1x0 string keeps reasons a row of strings, also
-    % when there are no issues at all.
+    % With all problems of this body collected, store its verdict. The reasons
+    % start from an empty 1x0 string so they stay a row of strings, even when
+    % the body has no problem at all.
     rowQuality(bodyIndex).bodyName = bodyName;
     rowQuality(bodyIndex).passed   = isempty(issues);
     rowQuality(bodyIndex).reasons  = [strings(1, 0), issues.reason];
@@ -90,6 +97,8 @@ function issue = makeIssue(source, kind, valueMm, limitMm, reasonText)
 % "bodyResidual" or "missing"), valueMm, limitMm, reasonText (readable text).
 % Output: issue - scalar struct with the same fields as strings and numbers.
 
+% Every problem is stored with the same field types, so problems from many
+% rows can later be joined into one array and counted by source and kind.
 issue = struct( ...
     'source', string(source), ...
     'kind', kind, ...
