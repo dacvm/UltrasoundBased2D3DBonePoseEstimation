@@ -54,7 +54,7 @@ MHA and CSV names are sorted separately and paired by position. Every nonempty f
 | Static | `average`, `first`, `last` | Zero or more pairs; every MHA contains exactly one packet and its CSV exactly one row. |
 | Kinematic | `perDataRow` | At most one pair; the MHA packet count must equal the CSV row count. |
 
-MHA packet `n` is coupled to CSV row `n` before validity checks. Every CSV must contain `B_N_REF` plus the selected femur and tibia pin rigid bodies.
+MHA packet `n` is coupled to CSV row `n` before validity checks. Every CSV must contain `B_N_REF`, `B_N_PRB` and the selected femur and tibia pin rigid bodies.
 
 Static mode omits packets with invalid probe or reference tracking and reduces only valid Qualisys reference/pin pairs. Kinematic mode preserves every time index; unusable images or transforms remain aligned with `isValid = false` and an explanatory status.
 
@@ -84,9 +84,11 @@ Edit your local copy `configs/ultrasoundBone_intersectionData_poseModesConfig.lo
 | `pinSelection.F` | Femur pin location, such as `PRO`. |
 | `pinSelection.T` | Tibia pin location, such as `DIS`. |
 | `bonePoseMode` | `average`, `first`, `last`, or `perDataRow`. |
+| `qualityRule.maxMarkerResidualMm` | Largest allowed QTM marker residual in mm (agreed value `1.0`). Required. |
+| `qualityRule.maxBodyResidualMm` | Largest allowed QTM 6DOF body residual in mm (agreed value `0.8`). Required. |
 | `output.ultrasoundIntersectionOutputPath` | Existing directory initially opened by the review browser's export dialog. |
 
-The pin selections imply the required CSV names. For example, `F = PRO` and `T = DIS` require `B_N_REF`, `C_F_PRO`, and `C_T_DIS`.
+The pin selections imply the required CSV names. For example, `F = PRO` and `T = DIS` require `B_N_REF`, `B_N_PRB`, `C_F_PRO`, and `C_T_DIS`. The probe `B_N_PRB` is required because the quality rule checks it.
 
 | `bonePoseMode` | Behavior |
 | --- | --- |
@@ -99,12 +101,39 @@ Directory paths may be absolute or relative. Relative paths resolve from the con
 
 ## Processing workflow
 
-1. **Read and align pairs.** Find, sort, pair, and validate MHA/CSV files using the mode-specific rules.
+1. **Read and align pairs.** Find, sort, pair, and validate MHA/CSV files using the mode-specific rules. Check the QTM residuals of every CSV row against `qualityRule`.
 2. **Place ultrasound planes.** Combine `ImageToProbe` with tracked probe and reference poses. Static mode omits unusable planes; kinematic mode preserves their rows and statuses.
 3. **Load CT data.** Load `bones` and `bonepins`, then select the configured pins.
 4. **Calculate bone poses.** First calculate each pin pose relative to the reference. Reduce valid poses for `average`, `first`, or `last`, or retain the aligned series for `perDataRow`.
 5. **Calculate intersections.** Transform the matching CT mesh with `T_CT_ref`, intersect it with each finite image plane, and retain the raw result plus faces within 25 degrees of the probe-facing direction.
 6. **Review results.** Use the established browser for static poses or the synchronized time-row browser for kinematic data.
+
+After step 5 the script prints a QTM quality table: per source folder, the number of rows, how many are flagged by the marker rule, the body rule or a missing value, and the most frequent cause. It then prints one line per bone pose.
+
+### QTM quality labels
+
+QTM reports a residual per marker (how well the cameras agree on that marker) and per rigid body (how well its stored template fits the markers). The script compares both with the fixed limits in `qualityRule`. The rule is the same for every dataset and never names a measurement or a marker. Change the limits only for a reason about the measurement itself, never to make a dataset pass.
+
+A **flagged** record is still used everywhere: it is averaged, intersected and exported like any other record. The label only tells you that the inputs behind it are less certain, so treat its result as indicative. A high marker residual usually means camera disagreement (noise), not a wrong marker position, which is why rows are labelled instead of removed.
+
+`isValid` and `quality` answer different questions. `isValid` says whether a record could be computed at all. `quality` says whether the QTM data behind it can be trusted. Each record is labelled only by the bodies it depends on, so a noisy femur marker never flags a tibia image:
+
+| Record | Bodies checked | CSV rows behind it |
+| --- | --- | --- |
+| Image plane | `B_N_REF`, `B_N_PRB` | its own row |
+| Intersection | `B_N_REF`, `B_N_PRB`, that folder's bone pin | its own row |
+| Bone pose | `B_N_REF`, that bone's pin | its own row (`first`, `last`, `perDataRow`) or all averaged rows (`average`) |
+
+Every `quality` field has the same four parts:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `passed` | logical | `true` when no CSV row behind the record was flagged. |
+| `reasons` | 1 x I string | Readable problems, empty when passed. One row: for example `"C_F_PRO_4 marker residual 1.21 mm > 1.00 mm"`. Several rows: each problem once with its count, for example `"C_F_PRO_4 marker residual > 1.00 mm in 44 of 44 rows (max 1.32 mm)"`. |
+| `rowsChecked` | scalar | Number of CSV rows the record is built from. |
+| `rowsFlagged` | scalar | How many of those rows had at least one problem. |
+
+A value exactly at a limit passes. A missing value (marker not tracked, or no body residual in the CSV) fails with its own reason. Older CSVs without residual columns are therefore flagged in every row.
 
 ## Running the project
 
@@ -204,6 +233,7 @@ The ultrasound image placed in 3D, using the fCal `ImageToProbe` calibration and
 | `sequenceIndex` | scalar | MHA/CSV pair index inside the folder. |
 | `packetIndex`, `rigidBodyRowIndex` | scalar | Coupled MHA packet index and CSV row index (always equal). |
 | `isValid`, `status` | logical, char | Whether the plane geometry can be used, and why not. In kinematic mode, invalid geometry is `NaN`. |
+| `quality` | struct | QTM quality label of `B_N_REF` and `B_N_PRB` in this CSV row. See [QTM quality labels](#qtm-quality-labels). |
 
 #### 1.4 Bone intersection: `validSnapshots(g).data(k).intersection`
 
@@ -225,6 +255,7 @@ In the table, `S` is the number of raw segments.
 | `probeFacingPixels` | M x 2 | `[row, col]` pixels drawn from the probe-facing segments only. There is no mask version of this field. |
 | `timestamp` | scalar | Copy of `plane.timestamp`. |
 | `isValid`, `status` | logical, char | `true` and `'Computed'` when the geometry was calculated. Otherwise `'Skipped: <reason>'`, for example an invalid plane or a missing bone pin in that CSV row. |
+| `quality` | struct | QTM quality label of `B_N_REF`, `B_N_PRB` and this folder's bone pin in this CSV row. Set also for skipped records. See [QTM quality labels](#qtm-quality-labels). |
 
 Notes:
 
@@ -289,6 +320,7 @@ validBonePoses
 | `rigidBodyTimestamp` | scalar | CSV timestamp, used by the `first` and `last` modes. |
 | `sourceSampleCount` | scalar | Number of valid rows averaged (`average`), or `1` for a single row. |
 | `isValid`, `status` | logical, char | Whether the pose is usable, and why not. |
+| `quality` | struct | QTM quality label of `B_N_REF` and this bone's pin, over every CSV row the pose is built from (all averaged rows for `average`). See [QTM quality labels](#qtm-quality-labels). |
 
 To find the pose for a snapshot record: in static modes, take the single `data` record of the bone with the same `bone` code. In `perDataRow`, match `snapshotIndex`, `sequenceIndex`, and `rigidBodyRowIndex` with the plane's values.
 
@@ -297,7 +329,8 @@ To find the pose for a snapshot record: in static modes, take the single `data` 
 - Unequal MHA and CSV file counts, or independently sorted names that do not describe the same order.
 - A static pair has anything other than one packet and one CSV row.
 - A kinematic folder has multiple pairs, or its packet and CSV row counts differ.
-- A CSV is missing `B_N_REF` or a rigid body implied by `pinSelection`.
+- A CSV is missing `B_N_REF`, `B_N_PRB` or a rigid body implied by `pinSelection`.
+- The local config has no `qualityRule` section, or a limit is missing, zero or negative. Copy the section from the template.
 - A source-folder name lacks `femur` or `tibia`.
 - `bonePoseMode` does not match the acquisition layout.
 - A configured input or output directory does not exist, or a configured filename has the wrong extension.

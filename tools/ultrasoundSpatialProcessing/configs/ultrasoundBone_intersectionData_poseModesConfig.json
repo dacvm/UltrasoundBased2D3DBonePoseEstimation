@@ -11,6 +11,10 @@
     "T": "DIS"
   },
   "bonePoseMode": "first",
+  "qualityRule": {
+    "maxMarkerResidualMm": 1.0,
+    "maxBodyResidualMm": 0.8
+  },
   "output": {
     "ultrasoundIntersectionOutputPath": "../outputs"
   }

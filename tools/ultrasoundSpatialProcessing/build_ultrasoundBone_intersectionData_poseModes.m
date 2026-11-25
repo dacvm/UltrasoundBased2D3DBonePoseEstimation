@@ -69,6 +69,7 @@ pinSelection                     = configuration.pinSelection;
 bonePoseMode                     = configuration.bonePoseMode;
 processingMode                   = configuration.processingMode;
 requiredRigidBodyNames           = configuration.requiredRigidBodyNames;
+qualityRule                      = configuration.qualityRule;
 ultrasoundIntersectionOutputPath = configuration.output.ultrasoundIntersectionOutputPath;
 
 fprintf('Preparing ultrasound and bone data in %s mode (%s)...\n', ...
@@ -103,7 +104,8 @@ emptySequencePairs = struct( ...
     'mhaPath', {}, ...
     'csvPath', {}, ...
     'sequence', {}, ...
-    'rigidBodies', {});
+    'rigidBodies', {}, ...
+    'rowQuality', {});
 sourceGroupTemplate = struct( ...
     'name', '', ...
     'bone', 'U', ...
@@ -165,7 +167,8 @@ for snapshotIndex = 1:numel(sourceDirectories)
         'mhaPath', '', ...
         'csvPath', '', ...
         'sequence', [], ...
-        'rigidBodies', table()), ...
+        'rigidBodies', table(), ...
+        'rowQuality', {{}}), ...
         1, numel(mhaFiles));
 
     % Inner file-pair loop for the current source folder:
@@ -183,8 +186,9 @@ for snapshotIndex = 1:numel(sourceDirectories)
         currentRigidBodies = readCSV_qualisysRigidBodiesV02(csvPath);
 
         % Every bone registration needs the tracked reference plus the pin
-        % selected for each bone. Check column names here so an error points to
-        % the exact CSV file rather than failing later during pose propagation.
+        % selected for each bone, and the quality rule also checks the probe.
+        % Check column names here so an error points to the exact CSV file
+        % rather than failing later during pose propagation.
         missingRigidBodyNames = setdiff(requiredRigidBodyNames, currentRigidBodies.Properties.VariableNames, 'stable');
         if ~isempty(missingRigidBodyNames)
             error('build_ultrasoundBone_intersectionData_poseModes:MissingRigidBody', ...
@@ -211,12 +215,23 @@ for snapshotIndex = 1:numel(sourceDirectories)
                   mhaPath);
         end
 
+        % Check the QTM residuals of every CSV row once, here, against the
+        % fixed limits from the config. The planes, bone poses and
+        % intersections built later each pick the bodies they depend on from
+        % this one result. The check only labels rows; nothing is removed.
+        rowQuality = cell(1, numberOfRows);
+        for rowIndex = 1:numberOfRows
+            rowQuality{rowIndex} = checkRigidBodyQuality( ...
+                currentRigidBodies(rowIndex, :), requiredRigidBodyNames, qualityRule);
+        end
+
         % Store paths beside parsed data so every later warning or provenance
         % record can be traced back to its original acquisition pair.
         sequencePairs(sequenceIndex).mhaPath = mhaPath;
         sequencePairs(sequenceIndex).csvPath = csvPath;
         sequencePairs(sequenceIndex).sequence = currentSequence;
         sequencePairs(sequenceIndex).rigidBodies = currentRigidBodies;
+        sequencePairs(sequenceIndex).rowQuality = rowQuality;
     end
 
     % Finish this outer group only after all of its pairs passed validation.
@@ -274,6 +289,21 @@ S_image_probe = vecnorm(R_image_probe_raw, 2, 1);
 % where 0 <= u <= W and 0 <= v <= H. ex and ey are unit directions in ref,
 % n is the plane normal, and p0 is the image origin in ref.
 
+% Every plane, bone pose and intersection carries one quality label with the
+% same fields (see combineRowQuality). isValid answers "could this be
+% computed at all?"; quality answers "can the QTM data behind it be trusted?".
+% A flagged record is still used everywhere; the label only informs the user.
+% This template marks a record that has not been checked yet.
+qualityTemplate = struct( ...
+    'passed', false, ...                   % True when no CSV row behind it was flagged.
+    'reasons', strings(1, 0), ...          % Readable problem texts; empty when passed.
+    'rowsChecked', 0, ...                  % Number of CSV rows the record is built from.
+    'rowsFlagged', 0);                     % How many of those rows had a problem.
+
+% An image plane is placed with the probe and reference poses, so only those
+% two bodies decide its quality. A femur pin problem must not flag it.
+planeQualityBodyNames = {'B_N_REF', 'B_N_PRB'};
+
 % Use NaN geometry in the template because zero would look like a valid pose
 % at the ref origin. Metadata and raw images can still be filled for invalid
 % kinematic records, while isValid tells later code whether geometry is usable.
@@ -298,7 +328,8 @@ planeTemplate = struct( ...
     'packetIndex', 0, ...                  % Original packet position inside the MHA file.
     'rigidBodyRowIndex', 0, ...            % Matching row position inside the CSV file.
     'isValid', false, ...                  % True only when plane geometry can be used.
-    'status', 'Not prepared');             % Human-readable reason for success or failure.
+    'status', 'Not prepared', ...          % Human-readable reason for success or failure.
+    'quality', qualityTemplate);           % QTM quality label of ref and probe in this row.
 
 % snapshotPlanes mirrors the acquisition-folder hierarchy. Keeping this outer
 % grouping makes equally numbered sourceIndex values safe in different folders.
@@ -353,6 +384,7 @@ for snapshotIndex = 1:numel(sourceGroups)
             currentPlane.sequenceIndex      = sequenceIndex;
             currentPlane.packetIndex        = packetIndex;
             currentPlane.rigidBodyRowIndex  = packetIndex;
+            currentPlane.quality            = combineRowQuality(currentPair.rowQuality(packetIndex), planeQualityBodyNames);
             % The MHA reader stores image memory as [width, height]. The
             % intersection interface names the second dimension nRows and the
             % first dimension nCols, matching the established workflow.
@@ -501,7 +533,8 @@ poseDataTemplate = struct( ...
     'status', 'Not prepared', ...          % Explanation retained for invalid kinematic rows.
     'T_pin_ref', nan(4, 4), ...            % Selected tracked pin expressed in ref.
     'T_CT_ref', nan(4, 4), ...             % CT frame expressed in ref; used for mesh points.
-    'T_bone_ref', nan(4, 4));              % Anatomical bone frame expressed in ref.
+    'T_bone_ref', nan(4, 4), ...           % Anatomical bone frame expressed in ref.
+    'quality', qualityTemplate);           % QTM quality label of ref and this pin.
 
 % Store the heavy CT mesh once per bone. The data array then remains small in
 % perDataRow mode because it contains transforms rather than repeated meshes.
@@ -533,6 +566,12 @@ for boneIndex = 1:numel(boneUnits)
     % for example C_F_PRO or C_T_DIS.
     pinRigidBodyName = sprintf('C_%s_%s', currentUnit.bone, currentUnit.selectedPinPlace);
     allPoseRows      = repmat(poseDataTemplate, 1, 0);
+
+    % A bone pose is built from the reference and this bone's pin, so only
+    % those two bodies decide its quality. The per-row check results are kept
+    % beside allPoseRows so an averaged pose can be labelled by all its rows.
+    poseQualityBodyNames = {'B_N_REF', pinRigidBodyName};
+    allPoseRowQualities  = cell(1, 0);
 
     % Source-group loop for the current bone:
     % Collect this bone's selected-pin pose from every source folder. The stable
@@ -571,6 +610,7 @@ for boneIndex = 1:numel(boneUnits)
                 currentPose.packetIndex        = rowIndex;
                 currentPose.rigidBodyRowIndex  = rowIndex;
                 currentPose.rigidBodyTimestamp = currentPair.rigidBodies.Timestamps(rowIndex);
+                currentPose.quality            = combineRowQuality(currentPair.rowQuality(rowIndex), poseQualityBodyNames);
 
                 % Preserve invalid rows with their provenance instead of
                 % inventing a pose or allowing NaNs into matrix operations.
@@ -604,7 +644,8 @@ for boneIndex = 1:numel(boneUnits)
                 end
                 % Append every raw row. Reduction is deliberately postponed
                 % until all groups have contributed their relative poses.
-                allPoseRows(end + 1) = currentPose; %#ok<SAGROW>
+                allPoseRows(end + 1) = currentPose;
+                allPoseRowQualities(end + 1) = currentPair.rowQuality(rowIndex);
             end
         end
     end
@@ -665,6 +706,11 @@ for boneIndex = 1:numel(boneUnits)
         selectedPoseData.sourceSampleCount = numel(validPoses);
         selectedPoseData.isValid           = true;
         selectedPoseData.status            = sprintf('Valid: averaged %d relative pose(s).', numel(validPoses));
+
+        % Label the mean pose by every row that went into it. Flagged rows
+        % are still averaged; the label says how many there were and why.
+        selectedPoseData.quality = combineRowQuality( ...
+            allPoseRowQualities(validPoseIndices), poseQualityBodyNames);
 
     else
         % CSV time defines first and last across all source folders. min/max
@@ -730,7 +776,8 @@ intersectionTemplate = struct( ...
     'segmentFacingScore', [], ...           % Facing score aligned with raw segments.
     'timestamp', [], ...                    % Copy of the source MHA timestamp.
     'isValid', false, ...                   % True after geometry completes successfully.
-    'status', 'Not computed');              % Computed or a clear skip explanation.
+    'status', 'Not computed', ...           % Computed or a clear skip explanation.
+    'quality', qualityTemplate);            % QTM quality label of ref, probe and this pin.
 
 % The intersections hierarchy mirrors snapshotPlanes exactly. Consequently,
 % snapshotPlanes(g).data(k) and intersections(g).data(k) always refer to the
@@ -770,6 +817,19 @@ for groupIndex = 1:numel(snapshotPlanes)
         % Initialize the timestamp even for skipped rows so the reason remains
         % traceable to the original ultrasound acquisition.
         currentIntersection.timestamp = currentPlane.timestamp;
+
+        % An intersection uses the image plane (ref + probe) and the mesh of
+        % this folder's bone (ref + its pin). Label it by those bodies in its
+        % own CSV row only, so a noisy femur marker never flags a tibia image.
+        % Folders without a known bone have no pin and keep ref + probe.
+        intersectionQualityBodyNames = planeQualityBodyNames;
+        if isfield(pinSelection, currentPlane.bone)
+            intersectionQualityBodyNames{end + 1} = sprintf('C_%s_%s', ...
+                currentPlane.bone, pinSelection.(currentPlane.bone));
+        end
+        currentPair = sourceGroups(currentPlane.snapshotIndex).sequencePairs(currentPlane.sequenceIndex);
+        currentIntersection.quality = combineRowQuality( ...
+            currentPair.rowQuality(currentPlane.rigidBodyRowIndex), intersectionQualityBodyNames);
 
         % A plane without a valid pose cannot define 3D geometry in ref. Keep
         % its aligned result slot and carry the plane's reason forward.
@@ -872,6 +932,38 @@ for groupIndex = 1:numel(snapshotPlanes)
         currentIntersection.status                 = 'Computed';
 
         intersections(groupIndex).data(planeIndex) = currentIntersection;
+    end
+end
+
+%% REPORT WHAT THE QTM QUALITY RULE FLAGGED
+% The quality rule labels data but never removes it, so print what it found
+% on every run. First one row per source folder, counting only the bodies
+% that folder's intersections depend on (ref, probe and that bone's pin).
+groupNames        = {sourceGroups.name};
+groupRowQualities = cell(1, numel(sourceGroups));
+groupBodyNames    = cell(1, numel(sourceGroups));
+for groupIndex = 1:numel(sourceGroups)
+    currentGroup = sourceGroups(groupIndex);
+    groupRowQualities{groupIndex} = [cell(1, 0), currentGroup.sequencePairs.rowQuality];
+    groupBodyNames{groupIndex} = planeQualityBodyNames;
+    if isfield(pinSelection, currentGroup.bone)
+        groupBodyNames{groupIndex}{end + 1} = sprintf('C_%s_%s', ...
+            currentGroup.bone, pinSelection.(currentGroup.bone));
+    end
+end
+printRigidBodyQualitySummary(groupNames, groupRowQualities, groupBodyNames, qualityRule);
+
+% Then one line per bone pose. A static pose stands for many rows, so also
+% print its reasons; a perDataRow series carries a label on every row.
+for boneIndex = 1:numel(validBonePoses.bonePoses)
+    currentBonePose = validBonePoses.bonePoses(boneIndex);
+    poseQualities   = [currentBonePose.data.quality];
+    fprintf('  Bone %s pose: %d of %d CSV row(s) behind it flagged.\n', ...
+        currentBonePose.bone, sum([poseQualities.rowsFlagged]), sum([poseQualities.rowsChecked]));
+    if processingMode == "static"
+        for reasonIndex = 1:numel(poseQualities.reasons)
+            fprintf('     %s\n', poseQualities.reasons(reasonIndex));
+        end
     end
 end
 
