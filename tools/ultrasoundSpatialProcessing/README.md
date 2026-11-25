@@ -144,7 +144,7 @@ A value exactly at a limit passes. A missing value (marker not tracked, or no bo
 
 ### Marker fit to the CT model
 
-Every bone pose also carries `markerCTFit`. It describes how well the pin markers QTM measured match the CT model:
+Every bone pose also carries `markerCTFit`, and so does every intersection (the fit of its own CSV row, which the browser shows per row). It describes how well the pin markers QTM measured match the CT model:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -178,6 +178,28 @@ Each can look fine while the other does not. A marker bent after the CT scan pas
 4. Inspect the browser, mark acceptable records, and click **Export Selected**. MATLAB opens the save dialog in `output.ultrasoundIntersectionOutputPath` and suggests `validSnapshots_yyyyMMdd_HHmmss.mat`.
 
 The script opens the browser in review mode and leaves `snapshotPlanes`, `intersections`, `validBonePoses`, and `figIntersectionBrowser` in the workspace. Static selections apply per snapshot. In `perDataRow`, decisions are synchronized by CSV row across source tabs, so one decision represents the same time frame wherever that row exists. The browser stays open after export.
+
+### Browser layout
+
+The window has three columns: the results table on the left, the ultrasound image with the 2D intersection in the middle, and the 3D scene on the right. The left column is stacked from top to bottom:
+
+1. One tab per source folder, each with a sortable table. The table takes all free height, so long kinematic tables stay easy to scroll.
+2. A **Row details** box with a fixed height. It lists every quality reason of the selected row and the verdict of the bone pose behind its mesh, for example `Bone pose (average): flagged in 44 of 44 rows`. Long lists scroll inside the box.
+3. The review buttons (**Select all**, **Clear all**, **Export selected**) and the selection counter.
+
+| Column | Shows |
+| --- | --- |
+| Valid | Review decision (review mode only). Flagged rows can still be approved and exported. |
+| Index | Group-local `sourceIndex` of the row. |
+| Bone | `F` or `T`. |
+| Timestamp | MHA packet timestamp (0 for snapshots; useful for kinematic data). |
+| Status | Intersection status, or the first reason the row cannot be drawn. |
+| Marker RMS (mm) | `intersection.markerCTFit.rmsMm` of this row, two decimals. |
+| Angle diff (°) | `intersection.markerCTFit.rotationDifferenceDeg` of this row, two decimals. |
+| Quality | `Passed`, `Flagged` or `Not checked` from `intersection.quality`. Only this cell turns amber when flagged. |
+| Quality reason | The first reason in short form (`C_F_PRO_4 1.32 mm > 1.00 mm`), plus `(+N more)`. The full texts are in **Row details**. |
+
+The two number columns are text with two decimals, because a uitable ignores number formats for table data. The text is padded, so sorting still follows the numbers (up to 999.99).
 
 The project `functions` tree and this tool's `helpers` directory are added to the MATLAB path automatically.
 
@@ -284,6 +306,7 @@ In the table, `S` is the number of raw segments.
 | `timestamp` | scalar | Copy of `plane.timestamp`. |
 | `isValid`, `status` | logical, char | `true` and `'Computed'` when the geometry was calculated. Otherwise `'Skipped: <reason>'`, for example an invalid plane or a missing bone pin in that CSV row. |
 | `quality` | struct | QTM quality label of `B_N_REF`, `B_N_PRB` and this folder's bone pin in this CSV row. Set also for skipped records. See [QTM quality labels](#qtm-quality-labels). |
+| `markerCTFit` | struct | Marker fit of this folder's bone pin in this same CSV row (`rmsMm`, `markerResidualsMm`, `rotationDifferenceDeg`), also in static modes where the mesh comes from one averaged pose. `NaN` for folders without a known bone. See [Marker fit to the CT model](#marker-fit-to-the-ct-model). |
 
 Notes:
 

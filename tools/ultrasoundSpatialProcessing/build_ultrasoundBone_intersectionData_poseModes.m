@@ -590,6 +590,11 @@ validBonePoses = struct( ...
     'ctPostProcessedMatFile', string(fullfile_bonectpostprocess), ...
     'bonePoses', repmat(bonePoseTemplate, 1, numel(boneUnits)));
 
+% Static modes keep only one reduced pose per bone, but the browser shows the
+% marker fit of every row. Keep each bone's per-row records here so every
+% intersection can later copy the fit of its own CSV row.
+rowPosesByBone = cell(1, numel(boneUnits));
+
 % Outer bone loop:
 % Prepare one complete pose result for each coupled CT bone and selected pin.
 % Femur and tibia are independent, so a missing pin measurement for one bone
@@ -664,8 +669,7 @@ for boneIndex = 1:numel(boneUnits)
                 currentPose.markerCTFit.markerResidualsMm = pinPose.markerFitResiduals;
                 if pinPose.isValid && pinRecord.isValid
                     R_difference = pinRecord.T(1:3, 1:3).' * pinPose.T_pin_global(1:3, 1:3);
-                    currentPose.markerCTFit.rotationDifferenceDeg = ...
-                        acosd(min(1, max(-1, (trace(R_difference) - 1) / 2)));
+                    currentPose.markerCTFit.rotationDifferenceDeg = acosd(min(1, max(-1, (trace(R_difference) - 1) / 2)));
                 end
 
                 % Preserve invalid rows with their provenance instead of
@@ -673,8 +677,7 @@ for boneIndex = 1:numel(boneUnits)
                 if ~referenceRecord.isValid
                     currentPose.status = 'Invalid: CSV reference pose is unavailable.';
                 elseif ~pinPose.isValid
-                    currentPose.status = sprintf('Invalid: marker fit of pin %s failed. %s', ...
-                        pinRigidBodyName, pinPose.status);
+                    currentPose.status = sprintf('Invalid: marker fit of pin %s failed. %s', pinRigidBodyName, pinPose.status);
                 else
                     % Both inputs map their local frames into the same global
                     % tracking frame. Left division cancels that shared target
@@ -809,6 +812,7 @@ for boneIndex = 1:numel(boneUnits)
     validBonePoses.bonePoses(boneIndex).meshCT    = currentBone.mesh;
     validBonePoses.bonePoses(boneIndex).T_bone_CT = currentBone.T_bone_CT;
     validBonePoses.bonePoses(boneIndex).data      = selectedPoseData;
+    rowPosesByBone{boneIndex}                     = allPoseRows;
 end
 
 %% COMPUTE INTERSECTIONS WITH THE MATCHING BONE POSE
@@ -842,7 +846,8 @@ intersectionTemplate = struct( ...
     'timestamp', [], ...                    % Copy of the source MHA timestamp.
     'isValid', false, ...                   % True after geometry completes successfully.
     'status', 'Not computed', ...           % Computed or a clear skip explanation.
-    'quality', qualityTemplate);            % QTM quality label of ref, probe and this pin.
+    'quality', qualityTemplate, ...         % QTM quality label of ref, probe and this pin.
+    'markerCTFit', markerCTFitTemplate);    % Marker fit of this folder's pin in this CSV row.
 
 % The intersections hierarchy mirrors snapshotPlanes exactly. Consequently,
 % snapshotPlanes(g).data(k) and intersections(g).data(k) always refer to the
@@ -896,6 +901,21 @@ for groupIndex = 1:numel(snapshotPlanes)
         currentIntersection.quality = combineRowQuality( ...
             currentPair.rowQuality(currentPlane.rigidBodyRowIndex), intersectionQualityBodyNames);
 
+        % Select the CT bone named by the source folder. Unknown folders stay in
+        % the results but cannot be intersected with an arbitrary anatomy.
+        boneIndex = find(strcmp(boneCodes, currentPlane.bone), 1);
+
+        % Copy the marker fit of this folder's pin in this same CSV row, even
+        % when the static mesh comes from an averaged pose. The browser then
+        % shows how well each row's markers matched the CT model.
+        if ~isempty(boneIndex)
+            rowPoses = rowPosesByBone{boneIndex};
+            rowMatch = [rowPoses.snapshotIndex] == currentPlane.snapshotIndex & ...
+                       [rowPoses.sequenceIndex] == currentPlane.sequenceIndex & ...
+                       [rowPoses.rigidBodyRowIndex] == currentPlane.rigidBodyRowIndex;
+            currentIntersection.markerCTFit = rowPoses(find(rowMatch, 1)).markerCTFit;
+        end
+
         % A plane without a valid pose cannot define 3D geometry in ref. Keep
         % its aligned result slot and carry the plane's reason forward.
         if ~currentPlane.isValid
@@ -904,9 +924,7 @@ for groupIndex = 1:numel(snapshotPlanes)
             continue;
         end
 
-        % Select the CT bone named by the source folder. Unknown folders stay in
-        % the results but cannot be intersected with an arbitrary anatomy.
-        boneIndex = find(strcmp(boneCodes, currentPlane.bone), 1);
+        % Unknown folders have no CT bone, so no intersection is calculated.
         if isempty(boneIndex)
             currentIntersection.status = sprintf('Skipped: no CT bone for code "%s".', currentPlane.bone);
             intersections(groupIndex).data(planeIndex) = currentIntersection;
@@ -1049,8 +1067,8 @@ for boneIndex = 1:numel(validBonePoses.bonePoses)
     [worstMarkerGapMm, worstMarkerNumber] = max(max([poseFits.markerResidualsMm], [], 2));
     fprintf(['  Bone %s: fit rms max %.2f mm (median %.2f), largest marker gap %.2f mm ' ...
              '(marker %d), rotation vs QTM pose max %.2f deg.\n'], ...
-        currentBonePose.bone, max([poseFits.rmsMm]), median([poseFits.rmsMm]), ...
-        worstMarkerGapMm, worstMarkerNumber, max([poseFits.rotationDifferenceDeg]));
+             currentBonePose.bone, max([poseFits.rmsMm]), median([poseFits.rmsMm]), ...
+             worstMarkerGapMm, worstMarkerNumber, max([poseFits.rotationDifferenceDeg]));
 end
 
 %% DISPLAY THE PREPARED STATIC OR KINEMATIC RESULTS
