@@ -184,7 +184,19 @@ The script opens the browser in review mode and leaves `snapshotPlanes`, `inters
 The window has three columns: the results table on the left, the ultrasound image with the 2D intersection in the middle, and the 3D scene on the right. The left column is stacked from top to bottom:
 
 1. One tab per source folder, each with a sortable table. The table takes all free height, so long kinematic tables stay easy to scroll.
-2. A **Row details** box with a fixed height. It lists every quality reason of the selected row and the verdict of the bone pose behind its mesh, for example `Bone pose (average): flagged in 44 of 44 rows`. Long lists scroll inside the box.
+2. A **Row details** box with a fixed height, in a fixed-width font so the labels line up. Long text scrolls inside the box. For the selected row it shows:
+
+   ```text
+   Row 1 · femur_lateral · sequence 1 · packet 1
+   QTM quality   Flagged (1 reason)
+                 • C_F_PRO_4 marker residual 1.32 mm > 1.00 mm
+   Marker fit    RMS 0.18 mm · angle vs QTM 0.38°
+                 gaps m1 0.12 · m2 0.20 · m3 0.15 · m4 0.17 mm
+   Bone pose     average of 44 rows · flagged in 44 of 44
+                 • C_F_PRO_4 marker residual > 1.00 mm in 44 of 44 rows (max 1.33 mm)
+   ```
+
+   The first line names the acquisition, so it still makes sense after sorting. **QTM quality** lists every reason of this row in full. **Marker fit** is this row's `markerCTFit`, including the gap of each marker. **Bone pose** is the pose that placed the mesh; an averaged pose also lists its summarised reasons, a per-row pose (`this row`) does not repeat them.
 3. The review buttons (**Select all**, **Clear all**, **Export selected**) and the selection counter.
 
 | Column | Shows |
@@ -192,14 +204,15 @@ The window has three columns: the results table on the left, the ultrasound imag
 | Valid | Review decision (review mode only). Flagged rows can still be approved and exported. |
 | Index | Group-local `sourceIndex` of the row. |
 | Bone | `F` or `T`. |
-| Timestamp | MHA packet timestamp (0 for snapshots; useful for kinematic data). |
-| Status | Intersection status, or the first reason the row cannot be drawn. |
-| Marker RMS (mm) | `intersection.markerCTFit.rmsMm` of this row, two decimals. |
-| Angle diff (°) | `intersection.markerCTFit.rotationDifferenceDeg` of this row, two decimals. |
-| Quality | `Passed`, `Flagged` or `Not checked` from `intersection.quality`. Only this cell turns amber when flagged. |
-| Quality reason | The first reason in short form (`C_F_PRO_4 1.32 mm > 1.00 mm`), plus `(+N more)`. The full texts are in **Row details**. |
+| t | MHA packet timestamp (0 for snapshots; useful for kinematic data). |
+| Status | Intersection status, or the first reason the row cannot be drawn. Takes the remaining width. |
+| Marker RMS (mm) | `intersection.markerCTFit.rmsMm` of this row, two decimals. Two-line header. |
+| Angle diff (°) | `intersection.markerCTFit.rotationDifferenceDeg` of this row, two decimals. Two-line header. |
+| Quality | `Passed`, `Flagged` or `Not checked` from `intersection.quality`. Only this cell turns amber when flagged; the reasons are in **Row details**. |
 
 The two number columns are text with two decimals, because a uitable ignores number formats for table data. The text is padded, so sorting still follows the numbers (up to 999.99).
+
+All columns are centred. A uitable header always takes its column's alignment, so centring the columns is the only way to centre the headers horizontally. Headers cannot be centred vertically: one-line headers stay at the top when others use two lines.
 
 The project `functions` tree and this tool's `helpers` directory are added to the MATLAB path automatically.
 

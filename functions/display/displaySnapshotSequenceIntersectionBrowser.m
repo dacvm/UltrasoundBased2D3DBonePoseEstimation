@@ -413,7 +413,6 @@ for groupIndex = 1:nGroups
     markerRms = strings(currentResultCount, 1);
     angleDiff = strings(currentResultCount, 1);
     qualityText = strings(currentResultCount, 1);
-    qualityReason = strings(currentResultCount, 1);
     isFlaggedByGroup{groupIndex} = false(currentResultCount, 1);
     detailLinesByGroup{groupIndex} = cell(currentResultCount, 1);
 
@@ -430,7 +429,7 @@ for groupIndex = 1:nGroups
             matchingPose = [];
         end
         [rowSummary, detailLines] = summarizeBrowserRowQuality( ...
-            localResultIndex, currentIntersection, matchingPose, poseHandlingMode);
+            localResultIndex, currentPlane, currentIntersection, matchingPose, poseHandlingMode);
 
         boneCode(localResultIndex) = string(currentPlane.bone);
         timestamp(localResultIndex) = double(currentPlane.timestamp);
@@ -438,7 +437,6 @@ for groupIndex = 1:nGroups
         markerRms(localResultIndex) = rowSummary.markerRmsText;
         angleDiff(localResultIndex) = rowSummary.angleDiffText;
         qualityText(localResultIndex) = rowSummary.qualityText;
-        qualityReason(localResultIndex) = rowSummary.qualityReason;
         isFlaggedByGroup{groupIndex}(localResultIndex) = rowSummary.isFlagged;
         detailLinesByGroup{groupIndex}{localResultIndex} = detailLines;
     end
@@ -447,10 +445,10 @@ for groupIndex = 1:nGroups
     % sorting inside every source-directory tab.
     currentResultsData = table( ...
         resultIndex, boneCode, timestamp, resultStatus, markerRms, angleDiff, ...
-        qualityText, qualityReason, ...
+        qualityText, ...
         'VariableNames', { ...
             'ResultIndex', 'Bone', 'Timestamp', 'Status', 'MarkerRmsMm', ...
-            'AngleDiffDeg', 'Quality', 'QualityReason'});
+            'AngleDiffDeg', 'Quality'});
 
     % Keep review decisions separate from sortable table rows. Each logical
     % value uses the group's stable local ResultIndex.
@@ -528,11 +526,11 @@ figBrowser = uifigure( ...
     'CloseRequestFcn', @closeBrowser);
 
 % Place the three primary views from left to right as requested. The table
-% keeps a fixed width, wide enough for the quality columns without sideways
-% scrolling, while both plot columns share the remaining space. The Row
-% details box under the table has a fixed height of about five text lines.
-dataPanelWidth = 900;
-rowDetailsHeight = 90;
+% keeps a fixed width, just wide enough for its columns without sideways
+% scrolling, so both plot columns share as much space as possible. The Row
+% details box under the table has a fixed height of about seven text lines.
+dataPanelWidth = 620;
+rowDetailsHeight = 120;
 mainGrid = uigridlayout(figBrowser, [1, 3], ...
     'ColumnWidth', {dataPanelWidth, '1x', '1x'}, ...
     'Padding', [10, 10, 10, 10], ...
@@ -599,22 +597,24 @@ resultsTableParent = tableGrid;
 
 % Configure column labels and edit permissions once because every directory
 % tab exposes the same record fields. Only Valid can be edited in review mode.
+% The two long headers use two lines, so their columns stay narrow. Status
+% takes the remaining width because its text length varies most.
 resultsColumnNames = { ...
-    'Index', 'Bone', 'Timestamp', 'Status', 'Marker RMS (mm)', ...
-    ['Angle diff (' char(176) ')'], 'Quality', 'Quality reason'};
-resultsColumnWidths = {56, 56, 90, 78, 145, 110, 75, 'auto'};
+    'Index', 'Bone', 't', 'Status', sprintf('Marker\nRMS (mm)'), ...
+    sprintf('Angle\ndiff (%s)', char(176)), 'Quality'};
+resultsColumnWidths = {66, 56, 45, 'auto', 95, 70, 75};
 resultsColumnEditable = false(1, numel(resultsColumnNames));
 if isReviewMode
     resultsColumnNames = [{'Valid'}, resultsColumnNames];
-    resultsColumnWidths = [{58}, resultsColumnWidths];
+    resultsColumnWidths = [{66}, resultsColumnWidths];
     resultsColumnEditable = [true, resultsColumnEditable];
 end
 
-% Remember where the styled columns are. The two numbers are right-aligned
-% like numbers, and only the Quality cell of a flagged row is coloured, so
-% many flagged rows give one amber column instead of an amber wall.
+% Every column is centred. A uitable header always follows its column's
+% alignment, so this is the only way to centre the header text. Only the
+% Quality cell of a flagged row is coloured, so many flagged rows give one
+% amber column instead of an amber wall.
 qualityColumnIndex = find(strcmp(resultsColumnNames, 'Quality'));
-numberColumnIndices = find(startsWith(resultsColumnNames, {'Marker RMS', 'Angle diff'}));
 flaggedQualityStyle = uistyle( ...
     'BackgroundColor', [0.98, 0.87, 0.62], ...
     'FontColor', [0.52, 0.31, 0.04]);
@@ -660,7 +660,7 @@ if nGroups > 0
         % Styles refer to rows of Data, which keeps the original acquisition
         % order, so they stay attached to the right records after sorting.
         addStyle(resultsTables(groupIndex), ...
-            uistyle('HorizontalAlignment', 'right'), 'column', numberColumnIndices);
+            uistyle('HorizontalAlignment', 'center'), 'column', 1:numel(resultsColumnNames));
         flaggedRows = find(isFlaggedByGroup{groupIndex});
         if ~isempty(flaggedRows)
             addStyle(resultsTables(groupIndex), flaggedQualityStyle, 'cell', ...
@@ -691,6 +691,7 @@ end
 % long list scrolls inside the box instead of pushing the table up.
 rowDetailsArea = uitextarea(tableGrid, ...
     'Editable', 'off', ...
+    'FontName', 'Consolas', ...
     'Value', {''}, ...
     'Tag', 'snapshot_intersection_row_details');
 rowDetailsArea.Layout.Row = 2;
