@@ -98,6 +98,43 @@ testCase.verifyError(@() readPoseModeProcessConfiguration( ...
 end
 
 
+function testTemplateConfidenceIsRead(testCase)
+%TESTTEMPLATECONFIDENCEISREAD The template holds the agreed 95 % band confidence.
+% testCase supplies verification methods. This function has no output.
+
+configuration = readPoseModeProcessConfiguration( ...
+    writeConfiguration(testCase, testCase.TestData.rawConfiguration));
+
+testCase.verifyEqual(configuration.uncertaintyBand.confidence, 0.95);
+end
+
+
+function testMissingConfidenceStops(testCase)
+%TESTMISSINGCONFIDENCESTOPS A config without the band confidence is an error.
+% testCase supplies verification methods. This function has no output.
+
+rawConfiguration = rmfield(testCase.TestData.rawConfiguration, 'uncertaintyBand');
+
+testCase.verifyError(@() readPoseModeProcessConfiguration( ...
+    writeConfiguration(testCase, rawConfiguration)), ...
+    'build_ultrasoundBone_intersectionData:MissingConfigurationField');
+end
+
+
+function testConfidenceOfOneOrMoreStops(testCase)
+%TESTCONFIDENCEOFONEORMORESTOPS A confidence of 1 (or 95 instead of 0.95) is rejected.
+% A 100 % band would be infinitely wide, and 95 is a likely typo for 0.95.
+% testCase supplies verification methods. This function has no output.
+
+rawConfiguration = testCase.TestData.rawConfiguration;
+rawConfiguration.uncertaintyBand.confidence = 95;
+
+testCase.verifyError(@() readPoseModeProcessConfiguration( ...
+    writeConfiguration(testCase, rawConfiguration)), ...
+    'build_ultrasoundBone_intersectionData:InvalidConfigurationField');
+end
+
+
 function configurationPath = writeConfiguration(testCase, rawConfiguration)
 %WRITECONFIGURATION Save a config struct as JSON in the temporary folder.
 % Inputs: testCase (holds the folder), rawConfiguration (struct to save).

@@ -15,6 +15,9 @@
     "maxMarkerResidualMm": 1.0,
     "maxBodyResidualMm": 0.8
   },
+  "uncertaintyBand": {
+    "confidence": 0.95
+  },
   "output": {
     "ultrasoundIntersectionOutputPath": "../outputs"
   }

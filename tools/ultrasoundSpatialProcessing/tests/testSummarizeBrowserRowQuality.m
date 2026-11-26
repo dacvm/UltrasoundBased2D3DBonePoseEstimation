@@ -40,6 +40,7 @@ testCase.verifyEqual(detailLines, [ ...
     label("QTM quality") + "Passed"; ...
     label("Marker fit") + "RMS 0.18 mm · angle vs QTM 0.38" + char(176); ...
     label("") + "gaps m1 0.12 · m2 0.20 · m3 0.15 · m4 0.17 mm"; ...
+    label("Pose band") + "95 % · median width 2.38 mm"; ...
     label("Bone pose") + "average of 32 rows · passed"]);
 end
 
@@ -59,7 +60,7 @@ pose = struct('quality', makeQuality(false, poseReason, 44, 44));
 
 testCase.verifyEqual(rowSummary.qualityText, "Flagged");
 testCase.verifyTrue(rowSummary.isFlagged);
-testCase.verifyEqual(detailLines([2:4, 7:8]), [ ...
+testCase.verifyEqual(detailLines([2:4, 8:9]), [ ...
     label("QTM quality") + "Flagged (2 reasons)"; ...
     label("") + "• " + reasons(1); ...
     label("") + "• " + reasons(2); ...
@@ -89,7 +90,22 @@ testCase.verifyEqual(rowSummary.angleDiffText, "");
 
 [~, detailLines] = summarizeBrowserRowQuality(1, makePlane(), ...
     makeIntersection(makeQuality(true, strings(1, 0), 1, 0), NaN, NaN), [], "first");
-testCase.verifyEqual(detailLines(end), label("Marker fit") + "not available");
+testCase.verifyTrue(any(detailLines == label("Marker fit") + "not available"));
+end
+
+
+function testRowWithoutBand(testCase)
+%TESTROWWITHOUTBAND A row without a band says so and gives the band's reason.
+% testCase supplies verification methods. This function has no output.
+
+intersection = makeIntersection(makeQuality(true, strings(1, 0), 1, 0), 0.2, 0.4);
+intersection.uncertainty.isValid = false;
+intersection.uncertainty.status = "Invalid: no probe-facing intersection for the nominal pose.";
+
+[~, detailLines] = summarizeBrowserRowQuality(1, makePlane(), intersection, [], "average");
+
+testCase.verifyEqual(detailLines(end), label("Pose band") + ...
+    "not available · Invalid: no probe-facing intersection for the nominal pose.");
 end
 
 
@@ -148,10 +164,13 @@ end
 
 
 function intersection = makeIntersection(quality, rmsMm, rotationDifferenceDeg)
-%MAKEINTERSECTION Build an intersection record with quality and marker fit.
+%MAKEINTERSECTION Build an intersection record with quality, marker fit and band.
 % Inputs: quality (label struct), rmsMm and rotationDifferenceDeg (scalars).
-% Output: intersection (scalar struct with the fields the helper reads).
+% Output: intersection (scalar struct with the fields the helper reads). The
+% band is valid, 95 % and 2.38 mm wide; tests change it where needed.
 intersection = struct('quality', quality, 'markerCTFit', struct( ...
     'rmsMm', rmsMm, 'markerResidualsMm', [0.12; 0.20; 0.15; 0.17], ...
-    'rotationDifferenceDeg', rotationDifferenceDeg));
+    'rotationDifferenceDeg', rotationDifferenceDeg), ...
+    'uncertainty', struct('isValid', true, 'status', "Valid", ...
+    'confidence', 0.95, 'medianWidthMm', 2.38));
 end

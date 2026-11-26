@@ -8,7 +8,8 @@ function configuration = readPoseModeProcessConfiguration(configurationPath)
 %
 % Output:
 %   configuration - Scalar struct containing nested input and output sections,
-%                   selected pins, the QTM quality limits (qualityRule), and
+%                   selected pins, the QTM quality limits (qualityRule), the
+%                   uncertainty band confidence (uncertaintyBand), and
 %                   normalized or derived mode settings.
 
 % Report a missing file separately from malformed JSON so the user knows
@@ -122,6 +123,20 @@ configuration.qualityRule = struct( ...
         rawQualityRule, 'maxMarkerResidualMm', 'qualityRule.maxMarkerResidualMm'), ...
     'maxBodyResidualMm', requireConfigurationPositiveNumber( ...
         rawQualityRule, 'maxBodyResidualMm', 'qualityRule.maxBodyResidualMm'));
+
+% The uncertainty band around each intersection line covers the bone-pose
+% uncertainty with this confidence. Like the quality limits, it must be
+% written in the config so it is fixed before anyone looks at the results.
+% A confidence is a fraction, so it must lie strictly between 0 and 1.
+rawUncertaintyBand = requireConfigurationObject( ...
+    rawConfiguration, 'uncertaintyBand', 'uncertaintyBand');
+bandConfidence = requireConfigurationPositiveNumber( ...
+    rawUncertaintyBand, 'confidence', 'uncertaintyBand.confidence');
+if bandConfidence >= 1
+    error('build_ultrasoundBone_intersectionData:InvalidConfigurationField', ...
+        'Configuration field "uncertaintyBand.confidence" must lie between 0 and 1, for example 0.95.');
+end
+configuration.uncertaintyBand = struct('confidence', bandConfidence);
 
 % Every CSV must contain the bodies the pipeline uses: the reference, the
 % probe and the selected pin of each bone. The same list is the set of bodies
