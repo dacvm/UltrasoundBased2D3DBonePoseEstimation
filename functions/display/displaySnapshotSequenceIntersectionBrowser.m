@@ -744,8 +744,8 @@ end
 imageAxes = uiaxes(imagePanelGrid, 'Tag', 'snapshot_intersection_image_axes');
 imageAxes.Layout.Row = 1;
 imageAxes.Layout.Column = 1;
-xlabel(imageAxes, 'Column');
-ylabel(imageAxes, 'Row');
+xlabel(imageAxes, 'Image width (mm)');
+ylabel(imageAxes, 'Image depth (mm)');
 box(imageAxes, 'on');
 colormap(imageAxes, gray(256));
 
@@ -1480,41 +1480,52 @@ end
             detailLinesByGroup{selectedGroupIndex}{selectedResultIndex});
 
         % Replace the previous 2D content before drawing the selected raw image.
+        % The image is drawn in millimetres of the image plane, so distances
+        % between the line and the echo can be read off the axes directly.
+        % plane.W and plane.H span the first to the last pixel centre, the
+        % same convention as the UV segments, so the segments are drawn at
+        % their own millimetre coordinates without conversion. axis image
+        % then also shows the true shape of the anisotropic pixels.
         cla(imageAxes);
         axis(imageAxes, 'on');
         displayImage = currentPlane.image.';
-        imagesc(imageAxes, displayImage);
+        imagesc(imageAxes, [0, currentPlane.W], [0, currentPlane.H], displayImage);
         axis(imageAxes, 'image');
         colormap(imageAxes, gray(256));
         hold(imageAxes, 'on');
 
-        % Convert physical UV distances with the same convention used during
-        % intersection rasterization, then draw every raw segment in red.
-        if ~isempty(currentIntersection.segmentsUV)
-            du = currentPlane.W / currentPlane.nCols;
-            dv = currentPlane.H / currentPlane.nRows;
-            for segmentIndex = 1:numel(currentIntersection.segmentsUV)
-                currentSegmentUV = currentIntersection.segmentsUV{segmentIndex};
-                segmentColumns = currentSegmentUV(:, 1) ./ du + 1;
-                segmentRows = currentSegmentUV(:, 2) ./ dv + 1;
-                plot(imageAxes, segmentColumns, segmentRows, 'r-', ...
-                    'LineWidth', 1.5);
-            end
+        % The rasterized hit pixels and the band are stored per raster cell
+        % of size W/nCols by H/nRows, so they are converted with that size.
+        du = currentPlane.W / currentPlane.nCols;
+        dv = currentPlane.H / currentPlane.nRows;
+
+        % Shade the bone-pose uncertainty band first, so every line drawn
+        % next stays on top of it and the band reads as the area where the
+        % line could plausibly lie.
+        drawIntersectionUncertaintyBand(imageAxes, currentIntersection.uncertainty, du, dv);
+
+        % The UV segments are already in millimetres of the image plane, so
+        % every raw segment is drawn in red exactly where it lies.
+        for segmentIndex = 1:numel(currentIntersection.segmentsUV)
+            currentSegmentUV = currentIntersection.segmentsUV{segmentIndex};
+            plot(imageAxes, currentSegmentUV(:, 1), currentSegmentUV(:, 2), 'r-', ...
+                'LineWidth', 1.5);
         end
 
         % Draw all rasterized mesh-plane pixels in yellow for comparison with
-        % the continuous UV segments.
+        % the continuous UV segments. Each marker sits at the centre of its
+        % raster cell, (index - 0.5) cell sizes from the image edge.
         if ~isempty(currentIntersection.pixelList)
-            rawRows = currentIntersection.pixelList(:, 1);
-            rawColumns = currentIntersection.pixelList(:, 2);
-            plot(imageAxes, rawColumns, rawRows, 'y.', 'MarkerSize', 10);
+            rawRowsMm = (currentIntersection.pixelList(:, 1) - 0.5) * dv;
+            rawColumnsMm = (currentIntersection.pixelList(:, 2) - 0.5) * du;
+            plot(imageAxes, rawColumnsMm, rawRowsMm, 'y.', 'MarkerSize', 10);
         end
 
         % Draw the probe-facing subset last so green markers remain visible on
         % top of both the raw pixels and grayscale ultrasound image.
         if ~isempty(currentIntersection.probeFacingPixels)
-            facingRows = currentIntersection.probeFacingPixels(:, 1);
-            facingColumns = currentIntersection.probeFacingPixels(:, 2);
+            facingRows = (currentIntersection.probeFacingPixels(:, 1) - 0.5) * dv;
+            facingColumns = (currentIntersection.probeFacingPixels(:, 2) - 0.5) * du;
             plot(imageAxes, facingColumns, facingRows, 'go', ...
                 'MarkerSize', 5, ...
                 'LineWidth', 1);
@@ -1534,13 +1545,21 @@ end
             'HitTest', 'off', ...
             'PickableParts', 'none', ...
             'Tag', 'plot_browser_facing_pixel_legend_proxy');
+        bandLegendHandle = patch(imageAxes, NaN, NaN, [0.30, 0.85, 1.00], ...
+            'FaceAlpha', 0.35, ...
+            'EdgeColor', 'none', ...
+            'HitTest', 'off', ...
+            'PickableParts', 'none', ...
+            'Tag', 'plot_browser_band_legend_proxy');
         hold(imageAxes, 'off');
 
-        % Put the yellow and green explanations beside their 2D graphics.
+        % Put the yellow, green and band explanations beside their 2D
+        % graphics. The band label states its confidence level.
         imageLegend = legend( ...
             imageAxes, ...
-            [rawPixelLegendHandle, facingPixelLegendHandle], ...
-            {'Full rasterized hit', 'Probe-facing hit'}, ...
+            [rawPixelLegendHandle, facingPixelLegendHandle, bandLegendHandle], ...
+            {'Full rasterized hit', 'Probe-facing hit', ...
+             sprintf('%g %% pose band', 100 * currentIntersection.uncertainty.confidence)}, ...
             'Location', 'northwest', ...
             'Interpreter', 'none', ...
             'Tag', 'snapshot_intersection_image_legend');
@@ -1557,8 +1576,8 @@ end
                 currentPlane.rigidBodyRowIndex, currentPlane.sequenceIndex, ...
                 currentPlane.packetIndex, double(currentPlane.timestamp))}, ...
             'Interpreter', 'none');
-        xlabel(imageAxes, 'Column');
-        ylabel(imageAxes, 'Row');
+        xlabel(imageAxes, 'Image width (mm)');
+        ylabel(imageAxes, 'Image depth (mm)');
 
         % Save the current camera orientation before clearing graphics so a
         % user-adjusted view survives selection of another table row.

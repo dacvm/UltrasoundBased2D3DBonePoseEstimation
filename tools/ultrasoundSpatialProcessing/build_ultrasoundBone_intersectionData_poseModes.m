@@ -76,6 +76,7 @@ pinBoneCodes      = fieldnames(pinSelection);
 pinRigidBodyNames = cellfun(@(code) sprintf('C_%s_%s', code, pinSelection.(code)), ...
                             pinBoneCodes, 'UniformOutput', false);
 qualityRule                      = configuration.qualityRule;
+uncertaintyConfidence            = configuration.uncertaintyBand.confidence;
 ultrasoundIntersectionOutputPath = configuration.output.ultrasoundIntersectionOutputPath;
 
 fprintf('Preparing ultrasound and bone data in %s mode (%s)...\n', ...
@@ -556,6 +557,19 @@ markerCTFitTemplate = struct( ...
     'markerResidualsMm', nan(4, 1), ...    % Gap per marker, marker order 1-4 (mm).
     'rotationDifferenceDeg', NaN);         % Rotation between our pin pose (CT centres) and QTM's pin pose (QTM template), degrees; NaN if QTM had no pose.
 
+% Every valid pose also says how far it could plausibly be off, because it
+% was fitted from four noisy markers. estimatePinPoseUncertainty fills these
+% fields with one rule for every mode: the marker-fit term of the rows behind
+% the pose plus their spread around it (zero for a single row). NaN means
+% "no valid pose".
+poseUncertaintyTemplate = struct( ...
+    'covariance', nan(6), ...              % 6x6 wiggle covariance [v; w] about pivotPointRef (mm, rad).
+    'fitCovariance', nan(6), ...           % Part caused by marker noise.
+    'spreadCovariance', nan(6), ...        % Part caused by the rows scattering around the pose.
+    'sigmaMm', NaN, ...                    % Pooled marker noise from the fit residuals (mm).
+    'rowCount', 0, ...                     % Rows pooled into sigma and the spread.
+    'pivotPointRef', nan(3, 1));           % Point the rotations turn about (marker centre, ref, mm).
+
 % Every per-row record uses the same fields. NaN transforms clearly distinguish
 % an unavailable pose from a real identity transform.
 poseDataTemplate = struct( ...
@@ -572,7 +586,8 @@ poseDataTemplate = struct( ...
     'T_CT_ref', nan(4, 4), ...             % CT frame expressed in ref; used for mesh points.
     'T_bone_ref', nan(4, 4), ...           % Anatomical bone frame expressed in ref.
     'quality', qualityTemplate, ...        % QTM quality label of ref and this pin.
-    'markerCTFit', markerCTFitTemplate);   % How well the measured pin markers match the CT model.
+    'markerCTFit', markerCTFitTemplate, ...% How well the measured pin markers match the CT model.
+    'uncertainty', poseUncertaintyTemplate); % How far this pose could plausibly be off.
 
 % Store the heavy CT mesh once per bone. The data array then remains small in
 % perDataRow mode because it contains transforms rather than repeated meshes.
@@ -701,6 +716,11 @@ for boneIndex = 1:numel(boneUnits)
                     currentPose.sourceSampleCount = 1;
                     currentPose.isValid           = true;
                     currentPose.status            = 'Valid';
+
+                    % A one-row pose has only the marker-fit term; its
+                    % spread is zero because the row is the pose itself.
+                    currentPose.uncertainty = estimatePinPoseUncertainty( ...
+                        currentPin, T_pin_ref, pinPose.markerFitResiduals, T_pin_ref);
                 end
                 % Append every raw row. Reduction is deliberately postponed
                 % until all groups have contributed their relative poses.
@@ -780,6 +800,13 @@ for boneIndex = 1:numel(boneUnits)
         selectedPoseData.markerCTFit.markerResidualsMm = max([validFits.markerResidualsMm], [], 2);
         selectedPoseData.markerCTFit.rotationDifferenceDeg = max([validFits.rotationDifferenceDeg]);
 
+        % The mean pose's uncertainty uses the same rule as a single row,
+        % now over all averaged rows: their pooled marker noise, not reduced
+        % by averaging, plus how much the rows scatter around the mean.
+        selectedPoseData.uncertainty = estimatePinPoseUncertainty( ...
+            currentPin, cat(3, validPoses.T_pin_ref), ...
+            [validFits.markerResidualsMm], T_pin_ref);
+
     else
         % CSV time defines first and last across all source folders. min/max
         % returns the first occurrence when two valid samples share a timestamp.
@@ -829,6 +856,21 @@ end
 % angular tolerance of the direction used by the established selection helper.
 normalFacingToleranceDeg = 25;
 
+% Each computed intersection also gets a band that shows how far its
+% probe-facing line could plausibly move because the bone pose is uncertain.
+% computeIntersectionDepthBand fills these fields; until then the band is
+% empty and invalid, with a status that says why.
+intersectionUncertaintyTemplate = struct( ...
+    'columns', zeros(1, 0), ...            % Image columns where the band is defined.
+    'depthRow', zeros(1, 0), ...           % Line depth per column (image rows).
+    'upperRow', zeros(1, 0), ...           % Shallow band edge per column (image rows).
+    'lowerRow', zeros(1, 0), ...           % Deep band edge per column (image rows).
+    'halfWidthMm', zeros(1, 0), ...        % Half band width per column (mm).
+    'medianWidthMm', NaN, ...              % Median full band width (mm), shown in Row details.
+    'confidence', uncertaintyConfidence, ...% Confidence level the band covers.
+    'isValid', false, ...                  % True when a band could be built.
+    'status', "Not computed");             % Why not, when invalid.
+
 % Keep raw intersections and the probe-facing subset. Empty fields are valid
 % results when no surface crosses the finite image plane; isValid distinguishes
 % a completed calculation from a row skipped before geometry was attempted.
@@ -847,7 +889,8 @@ intersectionTemplate = struct( ...
     'isValid', false, ...                   % True after geometry completes successfully.
     'status', 'Not computed', ...           % Computed or a clear skip explanation.
     'quality', qualityTemplate, ...         % QTM quality label of ref, probe and this pin.
-    'markerCTFit', markerCTFitTemplate);    % Marker fit of this folder's pin in this CSV row.
+    'markerCTFit', markerCTFitTemplate, ... % Marker fit of this folder's pin in this CSV row.
+    'uncertainty', intersectionUncertaintyTemplate); % Depth band from the bone-pose uncertainty.
 
 % The intersections hierarchy mirrors snapshotPlanes exactly. Consequently,
 % snapshotPlanes(g).data(k) and intersections(g).data(k) always refer to the
@@ -1011,6 +1054,16 @@ for groupIndex = 1:numel(snapshotPlanes)
         currentIntersection.probeFacingSegmentsUV  = probeFacingSegmentsUV;
         currentIntersection.probeFacingPixels      = probeFacingPixels;
         currentIntersection.segmentFacingScore     = segmentFacingScore;
+
+        % With the line in place, turn the pose's uncertainty into a band
+        % around its probe-facing part: the pose is pushed along its six
+        % independent wiggles and the line's movement is combined per column.
+        % The same pose and pivot that placed the mesh are used here.
+        currentIntersection.uncertainty = computeIntersectionDepthBand( ...
+            currentBonePose.meshCT, poseData.T_CT_ref, ...
+            poseData.uncertainty.covariance, poseData.uncertainty.pivotPointRef, ...
+            currentPlane, uncertaintyConfidence, normalFacingToleranceDeg);
+
         currentIntersection.isValid                = true;
         currentIntersection.status                 = 'Computed';
 
@@ -1069,6 +1122,40 @@ for boneIndex = 1:numel(validBonePoses.bonePoses)
              '(marker %d), rotation vs QTM pose max %.2f deg.\n'], ...
              currentBonePose.bone, max([poseFits.rmsMm]), median([poseFits.rmsMm]), ...
              worstMarkerGapMm, worstMarkerNumber, max([poseFits.rotationDifferenceDeg]));
+end
+
+%% REPORT HOW UNCERTAIN THE BONE POSES AND THEIR LINES ARE
+% The band is drawn per image, so also print a summary on every run. Per
+% bone: the pooled marker noise behind its pose(s) and how many rows went
+% into it. Per source folder: the typical band width at its imaging site,
+% which is where the pose uncertainty actually shows.
+fprintf('Bone-pose uncertainty (%.0f %% band):\n', 100 * uncertaintyConfidence);
+for boneIndex = 1:numel(validBonePoses.bonePoses)
+    currentBonePose = validBonePoses.bonePoses(boneIndex);
+    poseUncertainties = [currentBonePose.data([currentBonePose.data.isValid]).uncertainty];
+    if isempty(poseUncertainties)
+        fprintf('  Bone %s: no valid pose.\n', currentBonePose.bone);
+        continue
+    end
+    fprintf('  Bone %s: marker noise sigma %.2f mm (max over poses), %d row(s) per pose (max).\n', ...
+        currentBonePose.bone, max([poseUncertainties.sigmaMm]), max([poseUncertainties.rowCount]));
+end
+% A folder's band width is the median over its images of each image's median
+% width, so one image with a short line does not dominate.
+for groupIndex = 1:numel(intersections)
+    groupBands = [intersections(groupIndex).data.uncertainty];
+    if isempty(groupBands)
+        continue
+    end
+    validBands = groupBands([groupBands.isValid]);
+    if isempty(validBands)
+        fprintf('  %-14s no band (%d image(s)).\n', intersections(groupIndex).name, numel(groupBands));
+        continue
+    end
+    fprintf('  %-14s band width median %.2f mm (range %.2f-%.2f), %d of %d image(s) with a band.\n', ...
+        intersections(groupIndex).name, median([validBands.medianWidthMm]), ...
+        min([validBands.medianWidthMm]), max([validBands.medianWidthMm]), ...
+        numel(validBands), numel(groupBands));
 end
 
 %% DISPLAY THE PREPARED STATIC OR KINEMATIC RESULTS

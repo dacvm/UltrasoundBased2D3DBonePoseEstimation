@@ -93,6 +93,7 @@ Edit your local copy `configs/ultrasoundBone_intersectionData_poseModesConfig.lo
 | `bonePoseMode` | `average`, `first`, `last`, or `perDataRow`. |
 | `qualityRule.maxMarkerResidualMm` | Largest allowed QTM marker residual in mm (agreed value `1.0`). Required. |
 | `qualityRule.maxBodyResidualMm` | Largest allowed QTM 6DOF body residual in mm (agreed value `0.8`). Required. |
+| `uncertaintyBand.confidence` | Confidence level of the bone-pose uncertainty band, strictly between 0 and 1 (agreed value `0.95`). Required. See [Bone-pose uncertainty band](#bone-pose-uncertainty-band). |
 | `output.ultrasoundIntersectionOutputPath` | Existing directory initially opened by the review browser's export dialog. |
 
 The pin selections imply the required CSV names. For example, `F = PRO` and `T = DIS` require `B_N_REF`, `B_N_PRB`, `C_F_PRO`, and `C_T_DIS`. The probe `B_N_PRB` is required because the quality rule checks it.
@@ -111,11 +112,11 @@ Directory paths may be absolute or relative. Relative paths resolve from the con
 1. **Read and align pairs.** Find, sort, pair, and validate MHA/CSV files using the mode-specific rules. Check the QTM residuals of every CSV row against `qualityRule`.
 2. **Place ultrasound planes.** Combine `ImageToProbe` with tracked probe and reference poses. Static mode omits unusable planes; kinematic mode preserves their rows and statuses.
 3. **Load CT data.** Load `bones` and `bonepins`, then select the configured pins.
-4. **Calculate bone poses.** Fit each pin's CT marker centres onto the row's measured markers, then express that pin pose relative to the reference. Reduce valid poses for `average`, `first`, or `last`, or retain the aligned series for `perDataRow`.
-5. **Calculate intersections.** Transform the matching CT mesh with `T_CT_ref`, intersect it with each finite image plane, and retain the raw result plus faces within 25 degrees of the probe-facing direction.
+4. **Calculate bone poses.** Fit each pin's CT marker centres onto the row's measured markers, then express that pin pose relative to the reference. Reduce valid poses for `average`, `first`, or `last`, or retain the aligned series for `perDataRow`. Estimate how far each pose could plausibly be off (`uncertainty`).
+5. **Calculate intersections.** Transform the matching CT mesh with `T_CT_ref`, intersect it with each finite image plane, and retain the raw result plus faces within 25 degrees of the probe-facing direction. Turn the pose's uncertainty into a depth band around the probe-facing line.
 6. **Review results.** Use the established browser for static poses or the synchronized time-row browser for kinematic data.
 
-After step 5 the script prints a QTM quality table: per source folder, the number of rows, how many are flagged by the marker rule, the body rule or a missing value, and the most frequent cause. It then prints one line per bone pose, and one line per bone summarising `markerCTFit` (see [Marker fit to the CT model](#marker-fit-to-the-ct-model)).
+After step 5 the script prints a QTM quality table: per source folder, the number of rows, how many are flagged by the marker rule, the body rule or a missing value, and the most frequent cause. It then prints one line per bone pose, and one line per bone summarising `markerCTFit` (see [Marker fit to the CT model](#marker-fit-to-the-ct-model)). Finally it prints the bone-pose uncertainty: the pooled marker noise per bone, and the median band width per source folder.
 
 ### QTM quality labels
 
@@ -163,6 +164,25 @@ Each can look fine while the other does not. A marker bent after the CT scan pas
 
 `rotationDifferenceDeg` is also a quick check of which template QTM had loaded. It is the size of the single rotation from QTM's pin pose to ours, without direction and ignoring any shift. Expect about 0.4–0.8° for the 2026-11-19 measurements 05–07, because QTM still held the older (RANSAC) marker centres. Expect about 0.01° once the least-squares centres are loaded into QTM.
 
+### Bone-pose uncertainty band
+
+The bone pose is the reference the ultrasound line is judged against, but it is fitted from only four pin markers. A small marker error tilts the whole bone about its pin, and at the imaging sites, 150–200 mm away, that tilt moves the bone surface by millimetres. A single line hides this. The browser therefore shades a **band** around the probe-facing line: the area where the line could plausibly lie, with the confidence set in `uncertaintyBand.confidence`. An echo inside the band means the gap to the line is explained by the pose uncertainty; an echo outside it points to something else (mesh, ultrasound depth, or a pose error beyond the markers).
+
+The band covers the pin pose only. The reference cancels out, because the image and the bone are both expressed relative to the same `ref` measurement. The probe pose, the fCal calibration, the CT segmentation and the speed of sound are not included.
+
+**Step 1: how far the pose could wiggle** (`helpers/estimatePinPoseUncertainty.m`). A pose can wiggle in six ways: three shifts and three rotations, written as `[vx; vy; vz; wx; wy; wz]` in the convention of `stateVectorToTMatrix` (shift of a pivot in mm, rotation about it in rad, ref axes). The pivot is the centre of the four markers. One rule holds for every pose and every mode:
+
+```text
+covariance = fitCovariance + spreadCovariance
+```
+
+- `fitCovariance` = sigma² · inv(J'J). sigma is the marker noise, pooled from the marker-fit residuals of all rows behind the pose: sum of squared residuals / (6 · rows), since each fit of 4 markers uses 6 of its 12 coordinates for the pose. J says how far the four markers move per unit of each wiggle. Wiggles that barely move the markers, such as rotations of the small cluster, come out large. It is not divided by the number of rows, because most of the residual is a CT-to-marker mismatch that repeats in every row.
+- `spreadCovariance` = how much the per-row poses scatter around the pose that is used. It is zero for a pose built from one row (`first`, `last`, `perDataRow`), so no mode needs special handling.
+
+**Step 2: what that means in one image** (`functions/2D3Dintersection/computeIntersectionDepthBand.m`). The covariance is split into six independent wiggles (eigen-decomposition). The pose is pushed +1 and −1 standard deviation along each, and the mesh is intersected for each pushed pose (12 extra lines per image). In every column, half the difference between the +1 and −1 line is how far that wiggle moves the line. The six effects add as a root-sum-square, and the normal quantile of the confidence (1.96 for 0.95) gives the half width. The depth in a column is the shallowest probe-facing crossing. Columns where any of the lines is missing get no band, so the band is never guessed.
+
+Typical full band widths in the 2026-11-19 measurements 05–07 are 2–5 mm, larger for the femur in m05 and at the lateral tibia.
+
 ## Running the project
 
 1. Prepare the acquisition folders, fCal XML, and CT MAT file.
@@ -181,7 +201,7 @@ The script opens the browser in review mode and leaves `snapshotPlanes`, `inters
 
 ### Browser layout
 
-The window has three columns: the results table on the left, the ultrasound image with the 2D intersection in the middle, and the 3D scene on the right. The left column is stacked from top to bottom:
+The window has three columns: the results table on the left, the ultrasound image with the 2D intersection in the middle, and the 3D scene on the right. The middle image is drawn in millimetres of the image plane (width and depth, origin at the first pixel centre, as `plane.W` and `plane.H` define them), so the gap between the line and the echo can be read off the axes. It shades the [bone-pose uncertainty band](#bone-pose-uncertainty-band) in light blue under the intersection line, which stays drawn on top. The left column is stacked from top to bottom:
 
 1. One tab per source folder, each with a sortable table. The table takes all free height, so long kinematic tables stay easy to scroll.
 2. A **Row details** box with a fixed height, in a fixed-width font so the labels line up. Long text scrolls inside the box. For the selected row it shows:
@@ -192,11 +212,12 @@ The window has three columns: the results table on the left, the ultrasound imag
                  • C_F_PRO_4 marker residual 1.32 mm > 1.00 mm
    Marker fit    RMS 0.18 mm · angle vs QTM 0.38°
                  gaps m1 0.12 · m2 0.20 · m3 0.15 · m4 0.17 mm
+   Pose band     95 % · median width 2.36 mm
    Bone pose     average of 44 rows · flagged in 44 of 44
                  • C_F_PRO_4 marker residual > 1.00 mm in 44 of 44 rows (max 1.33 mm)
    ```
 
-   The first line names the acquisition, so it still makes sense after sorting. **QTM quality** lists every reason of this row in full. **Marker fit** is this row's `markerCTFit`, including the gap of each marker. **Bone pose** is the pose that placed the mesh; an averaged pose also lists its summarised reasons, a per-row pose (`this row`) does not repeat them.
+   The first line names the acquisition, so it still makes sense after sorting. **QTM quality** lists every reason of this row in full. **Marker fit** is this row's `markerCTFit`, including the gap of each marker. **Pose band** is the median full width of this image's uncertainty band, or why there is none. **Bone pose** is the pose that placed the mesh; an averaged pose also lists its summarised reasons, a per-row pose (`this row`) does not repeat them.
 3. The review buttons (**Select all**, **Clear all**, **Export selected**) and the selection counter.
 
 | Column | Shows |
@@ -320,6 +341,7 @@ In the table, `S` is the number of raw segments.
 | `isValid`, `status` | logical, char | `true` and `'Computed'` when the geometry was calculated. Otherwise `'Skipped: <reason>'`, for example an invalid plane or a missing bone pin in that CSV row. |
 | `quality` | struct | QTM quality label of `B_N_REF`, `B_N_PRB` and this folder's bone pin in this CSV row. Set also for skipped records. See [QTM quality labels](#qtm-quality-labels). |
 | `markerCTFit` | struct | Marker fit of this folder's bone pin in this same CSV row (`rmsMm`, `markerResidualsMm`, `rotationDifferenceDeg`), also in static modes where the mesh comes from one averaged pose. `NaN` for folders without a known bone. See [Marker fit to the CT model](#marker-fit-to-the-ct-model). |
+| `uncertainty` | struct | Depth band around the probe-facing line from the bone-pose uncertainty: `columns`, `depthRow`, `upperRow`, `lowerRow` (image rows, 1 x K), `halfWidthMm` (1 x K), `medianWidthMm` (median full width), `confidence`, `isValid`, `status`. Same name as the pose record's field, but here it holds the effect in this image, not the 6D covariance. See [Bone-pose uncertainty band](#bone-pose-uncertainty-band). |
 
 Notes:
 
@@ -386,6 +408,7 @@ validBonePoses
 | `isValid`, `status` | logical, char | Whether the pose is usable, and why not. |
 | `quality` | struct | QTM quality label of `B_N_REF` and this bone's pin, over every CSV row the pose is built from (all averaged rows for `average`). See [QTM quality labels](#qtm-quality-labels). |
 | `markerCTFit` | struct | How well the measured pin markers match the CT model: `rmsMm`, `markerResidualsMm` (4 x 1) and `rotationDifferenceDeg`. Worst value over the averaged rows for `average`. Description only. See [Marker fit to the CT model](#marker-fit-to-the-ct-model). |
+| `uncertainty` | struct | How far this pose could plausibly be off, as 6D wiggles `[v; w]` about `pivotPointRef`: `covariance` (6 x 6, mm and rad), `fitCovariance`, `spreadCovariance` (zero for a one-row pose), `sigmaMm` (pooled marker noise), `rowCount`, `pivotPointRef` (3 x 1, ref). See [Bone-pose uncertainty band](#bone-pose-uncertainty-band). |
 
 To find the pose for a snapshot record: in static modes, take the single `data` record of the bone with the same `bone` code. In `perDataRow`, match `snapshotIndex`, `sequenceIndex`, and `rigidBodyRowIndex` with the plane's values.
 
@@ -398,6 +421,7 @@ To find the pose for a snapshot record: in static modes, take the single `data` 
 - A CSV has no raw marker columns for a selected pin (recorded before November 2026).
 - A pin marker was not tracked in a row, so its pose is invalid (all four markers are required).
 - The local config has no `qualityRule` section, or a limit is missing, zero or negative. Copy the section from the template.
+- The local config has no `uncertaintyBand` section, or its `confidence` is not strictly between 0 and 1 (write `0.95`, not `95`). Copy the section from the template.
 - A source-folder name lacks `femur` or `tibia`.
 - `bonePoseMode` does not match the acquisition layout.
 - A configured input or output directory does not exist, or a configured filename has the wrong extension.

@@ -2,7 +2,8 @@ function [rowSummary, detailLines] = summarizeBrowserRowQuality(resultIndex, pla
 %SUMMARIZEBROWSERROWQUALITY Turn one record's quality data into browser text.
 % The two intersection browsers show the same quality information: three
 % table columns (marker RMS, angle difference, quality) and a "Row details"
-% box with the full reasons, the marker fit and the bone-pose verdict. This
+% box with the full reasons, the marker fit, the width of the bone-pose
+% uncertainty band and the bone-pose verdict. This
 % function builds both from one record, so the two browsers always word and
 % format them the same way. It only formats text; it never changes the data.
 %
@@ -14,7 +15,9 @@ function [rowSummary, detailLines] = summarizeBrowserRowQuality(resultIndex, pla
 %                        quality     - QTM quality label of this row (passed,
 %                                      reasons, rowsChecked, rowsFlagged);
 %                        markerCTFit - marker fit of this row's pin (rmsMm,
-%                                      markerResidualsMm, rotationDifferenceDeg).
+%                                      markerResidualsMm, rotationDifferenceDeg);
+%                        uncertainty - bone-pose uncertainty band (isValid,
+%                                      status, confidence, medianWidthMm).
 %   bonePoseData     - Scalar bone-pose record used to draw this row's mesh,
 %                      with a quality field. Use [] when no pose is available;
 %                      the bone-pose lines are then left out.
@@ -91,6 +94,17 @@ else
     gapTexts = arrayfun(@(markerNumber) sprintf("m%d %.2f", markerNumber, ...
         markerCTFit.markerResidualsMm(markerNumber)), 1:numel(markerCTFit.markerResidualsMm));
     detailLines(end + 1, 1) = indent + "gaps " + strjoin(gapTexts, " · ") + " mm";
+end
+
+% Then how thick the bone-pose uncertainty band is in this image, which says
+% how far the drawn line could plausibly move here. Without a band, its
+% status explains why (for example no probe-facing line in this image).
+band = intersection.uncertainty;
+if band.isValid
+    detailLines(end + 1, 1) = label("Pose band") + sprintf("%g %% · median width %.2f mm", ...
+        100 * band.confidence, band.medianWidthMm);
+else
+    detailLines(end + 1, 1) = label("Pose band") + "not available · " + string(band.status);
 end
 
 % Finally the bone pose that placed the mesh. A static pose stands for many
