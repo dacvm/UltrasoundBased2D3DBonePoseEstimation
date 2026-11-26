@@ -201,7 +201,7 @@ The script opens the browser in review mode and leaves `snapshotPlanes`, `inters
 
 ### Browser layout
 
-The window has three columns: the results table on the left, the ultrasound image with the 2D intersection in the middle, and the 3D scene on the right. The middle image shades the [bone-pose uncertainty band](#bone-pose-uncertainty-band) in light blue under the intersection line, which stays drawn on top. The left column is stacked from top to bottom:
+The window has three columns: the results table on the left, the ultrasound image with the 2D intersection in the middle, and the 3D scene on the right. The middle image is drawn in millimetres of the image plane (width and depth, origin at the first pixel centre, as `plane.W` and `plane.H` define them), so the gap between the line and the echo can be read off the axes. It shades the [bone-pose uncertainty band](#bone-pose-uncertainty-band) in light blue under the intersection line, which stays drawn on top. The left column is stacked from top to bottom:
 
 1. One tab per source folder, each with a sortable table. The table takes all free height, so long kinematic tables stay easy to scroll.
 2. A **Row details** box with a fixed height, in a fixed-width font so the labels line up. Long text scrolls inside the box. For the selected row it shows:

@@ -1,8 +1,8 @@
-function bandHandles = drawIntersectionUncertaintyBand(imageAxes, band)
+function bandHandles = drawIntersectionUncertaintyBand(imageAxes, band, du, dv)
 %DRAWINTERSECTIONUNCERTAINTYBAND Shade the bone-pose uncertainty band on an image.
-%   BANDHANDLES = DRAWINTERSECTIONUNCERTAINTYBAND(IMAGEAXES, BAND) draws the
-%   depth band of one intersection as a light, semi-transparent area on the
-%   ultrasound image already shown in IMAGEAXES.
+%   BANDHANDLES = DRAWINTERSECTIONUNCERTAINTYBAND(IMAGEAXES, BAND, DU, DV)
+%   draws the depth band of one intersection as a light, semi-transparent
+%   area on the ultrasound image already shown in IMAGEAXES, in millimetres.
 %
 %   Both intersection browsers show the band the same way, so the drawing
 %   lives here once. It is drawn before the intersection line, so the line
@@ -12,11 +12,15 @@ function bandHandles = drawIntersectionUncertaintyBand(imageAxes, band)
 %   a straight edge across columns without a band.
 %
 %   Inputs:
-%       imageAxes - Axes that already show the image in row/column pixel
-%                   coordinates (as drawn with imagesc).
+%       imageAxes - Axes that already show the image in millimetres of the
+%                   image plane (width along x, depth along y, origin at the
+%                   first pixel centre).
 %       band      - Intersection uncertainty record with fields isValid,
 %                   columns, upperRow and lowerRow (see
 %                   computeIntersectionDepthBand).
+%       du, dv    - Raster cell size W/nCols and H/nRows (mm), the sizes
+%                   computeIntersectionDepthBand used to store columns and
+%                   rows (column = u / du + 1, row = v / dv + 1).
 %
 %   Output:
 %       bandHandles - Array of the patch objects drawn, empty when the band
@@ -28,6 +32,12 @@ if ~band.isValid
     return
 end
 
+% The band is stored in column and row units, so it is first turned back
+% into the millimetres it was computed in, by inverting the stored mapping.
+widthMm = (band.columns - 1) * du;
+upperMm = (band.upperRow - 1) * dv;
+lowerMm = (band.lowerRow - 1) * dv;
+
 % Neighbouring columns belong to one shape. A jump of more than one column
 % starts a new run, so each run's start and end indices are found first.
 columnSteps = diff(band.columns);
@@ -38,11 +48,10 @@ runEnds   = [find(columnSteps > 1), numel(band.columns)];
 % along its deep edge, which closes it into one filled shape. Clicks pass
 % through, so selecting and rotating in the browser are not affected.
 for runIndex = 1:numel(runStarts)
-    runColumns = band.columns(runStarts(runIndex):runEnds(runIndex));
-    runUpper   = band.upperRow(runStarts(runIndex):runEnds(runIndex));
-    runLower   = band.lowerRow(runStarts(runIndex):runEnds(runIndex));
+    runRange = runStarts(runIndex):runEnds(runIndex);
     bandHandles(end + 1) = patch(imageAxes, ...
-        [runColumns, fliplr(runColumns)], [runUpper, fliplr(runLower)], ...
+        [widthMm(runRange), fliplr(widthMm(runRange))], ...
+        [upperMm(runRange), fliplr(lowerMm(runRange))], ...
         [0.30, 0.85, 1.00], ...
         'FaceAlpha', 0.35, ...
         'EdgeColor', 'none', ...
