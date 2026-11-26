@@ -8,7 +8,8 @@ function configuration = readPoseModeProcessConfiguration(configurationPath)
 %
 % Output:
 %   configuration - Scalar struct containing nested input and output sections,
-%                   selected pins, and normalized or derived mode settings.
+%                   selected pins, the QTM quality limits (qualityRule), and
+%                   normalized or derived mode settings.
 
 % Report a missing file separately from malformed JSON so the user knows
 % whether to correct the path or the contents.
@@ -111,9 +112,24 @@ else
     configuration.processingMode = "static";
 end
 
-% Registration always needs the reference and the selected pin for each bone.
+% The QTM quality rule flags CSV rows whose marker or body residuals are too
+% large. Both limits must be written in the config, so they are fixed before
+% anyone looks at the results and are the same for every dataset.
+rawQualityRule = requireConfigurationObject( ...
+    rawConfiguration, 'qualityRule', 'qualityRule');
+configuration.qualityRule = struct( ...
+    'maxMarkerResidualMm', requireConfigurationPositiveNumber( ...
+        rawQualityRule, 'maxMarkerResidualMm', 'qualityRule.maxMarkerResidualMm'), ...
+    'maxBodyResidualMm', requireConfigurationPositiveNumber( ...
+        rawQualityRule, 'maxBodyResidualMm', 'qualityRule.maxBodyResidualMm'));
+
+% Every CSV must contain the bodies the pipeline uses: the reference, the
+% probe and the selected pin of each bone. The same list is the set of bodies
+% whose residuals the quality rule checks. The probe is listed because the
+% image plane depends on it, even though its pose comes from the MHA file.
 configuration.requiredRigidBodyNames = { ...
     'B_N_REF', ...
+    'B_N_PRB', ...
     sprintf('C_F_%s', configuration.pinSelection.F), ...
     sprintf('C_T_%s', configuration.pinSelection.T)};
 end

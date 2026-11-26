@@ -14,7 +14,9 @@ function [figBrowser, validSnapshots, outputFilePath] = displaySnapshotSequenceI
 %   intersections  : Struct array with the same source-directory groups and
 %                    metadata as snapshotPlanes. Each data field contains one
 %                    raw and probe-facing intersection result for every plane
-%                    at the same group and local data index.
+%                    at the same group and local data index, with its QTM
+%                    quality label (quality) and pin marker fit (markerCTFit)
+%                    for the table's quality and marker-fit columns.
 %   validBonePoses : Bone-pose preparation output. Each bone stores its CT
 %                    mesh once and either one static pose or one pose per row.
 %
@@ -28,8 +30,8 @@ function [figBrowser, validSnapshots, outputFilePath] = displaySnapshotSequenceI
 %                       choose the dialog's initial directory.
 % Outputs:
 %   figBrowser      : Handle to the new uifigure that contains one sortable
-%                    table tab per source group, the selected 2D image, and
-%                    the selected 3D scene.
+%                    table tab per source group with a Row details box below
+%                    it, the selected 2D image, and the selected 3D scene.
 %   validSnapshots  : Source-directory groups exported from review mode. Each
 %                    group keeps name, bone, path, and data. Every selected
 %                    data record contains its group-local sourceIndex, plane,
@@ -265,11 +267,12 @@ requiredPlaneFields = { ...
     'snapshotIndex', 'sequenceIndex', 'packetIndex', ...
     'rigidBodyRowIndex', 'isValid', 'status'};
 
-% Require the result fields used for counts, overlays, 3D synchronization,
-% and clear status reporting in the table.
+% Require the result fields used for overlays, 3D synchronization, and the
+% table's status, quality, and marker-fit columns.
 requiredIntersectionFields = { ...
     'pixelList', 'segments3D', 'segmentsUV', ...
-    'probeFacingSegments3D', 'probeFacingPixels', 'isValid', 'status'};
+    'probeFacingSegments3D', 'probeFacingPixels', 'isValid', 'status', ...
+    'quality', 'markerCTFit'};
 
 % Validate the two-dimensional alignment once so GUI callbacks can read a
 % group and local index without repeating defensive checks during interaction.
@@ -389,6 +392,12 @@ resultsDataByGroup = cell(1, nGroups);
 reviewDecisions = cell(1, nGroups);
 renderableByGroup = cell(1, nGroups);
 
+% Keep which rows are flagged (to colour their Quality cell) and the full
+% "Row details" text of every row. Both are built once here, so selecting a
+% row only has to look them up.
+isFlaggedByGroup = cell(1, nGroups);
+detailLinesByGroup = cell(1, nGroups);
+
 for groupIndex = 1:nGroups
     currentPlanes = snapshotPlanes(groupIndex).data;
     currentIntersections = intersections(groupIndex).data;
@@ -399,49 +408,47 @@ for groupIndex = 1:nGroups
     % user sorts the visible rows inside the directory's tab.
     resultIndex = (1:currentResultCount).';
     boneCode = strings(currentResultCount, 1);
-    snapshotName = strings(currentResultCount, 1);
-    sequenceIndex = zeros(currentResultCount, 1);
-    packetIndex = zeros(currentResultCount, 1);
-    timeRow = zeros(currentResultCount, 1);
     timestamp = zeros(currentResultCount, 1);
-    rawSegmentCount = zeros(currentResultCount, 1);
-    rawPixelCount = zeros(currentResultCount, 1);
-    facingSegmentCount = zeros(currentResultCount, 1);
-    facingPixelCount = zeros(currentResultCount, 1);
     resultStatus = strings(currentResultCount, 1);
+    markerRms = strings(currentResultCount, 1);
+    angleDiff = strings(currentResultCount, 1);
+    qualityText = strings(currentResultCount, 1);
+    isFlaggedByGroup{groupIndex} = false(currentResultCount, 1);
+    detailLinesByGroup{groupIndex} = cell(currentResultCount, 1);
 
     % Convert this group's aligned records into simple scalar table values.
+    % summarizeBrowserRowQuality writes the quality and marker-fit texts, so
+    % this browser and the static browser word them identically. The bone
+    % pose of each row is the one that places that row's mesh.
     for localResultIndex = 1:currentResultCount
         currentPlane = currentPlanes(localResultIndex);
         currentIntersection = currentIntersections(localResultIndex);
 
+        [matchingPose, poseWasFound] = findMatchingPoseData(currentPlane);
+        if ~poseWasFound
+            matchingPose = [];
+        end
+        [rowSummary, detailLines] = summarizeBrowserRowQuality( ...
+            localResultIndex, currentPlane, currentIntersection, matchingPose, poseHandlingMode);
+
         boneCode(localResultIndex) = string(currentPlane.bone);
-        snapshotName(localResultIndex) = string(currentPlane.snapshotName);
-        sequenceIndex(localResultIndex) = double(currentPlane.sequenceIndex);
-        packetIndex(localResultIndex) = double(currentPlane.packetIndex);
-        timeRow(localResultIndex) = double(currentPlane.rigidBodyRowIndex);
         timestamp(localResultIndex) = double(currentPlane.timestamp);
-        rawSegmentCount(localResultIndex) = ...
-            numel(currentIntersection.segments3D);
-        rawPixelCount(localResultIndex) = ...
-            size(currentIntersection.pixelList, 1);
-        facingSegmentCount(localResultIndex) = ...
-            numel(currentIntersection.probeFacingSegments3D);
-        facingPixelCount(localResultIndex) = ...
-            size(currentIntersection.probeFacingPixels, 1);
         resultStatus(localResultIndex) = string(currentIntersection.status);
+        markerRms(localResultIndex) = rowSummary.markerRmsText;
+        angleDiff(localResultIndex) = rowSummary.angleDiffText;
+        qualityText(localResultIndex) = rowSummary.qualityText;
+        isFlaggedByGroup{groupIndex}(localResultIndex) = rowSummary.isFlagged;
+        detailLinesByGroup{groupIndex}{localResultIndex} = detailLines;
     end
 
     % Preserve local acquisition order initially while allowing independent
     % sorting inside every source-directory tab.
     currentResultsData = table( ...
-        resultIndex, boneCode, snapshotName, sequenceIndex, packetIndex, timeRow, ...
-        timestamp, rawSegmentCount, rawPixelCount, facingSegmentCount, ...
-        facingPixelCount, resultStatus, ...
+        resultIndex, boneCode, timestamp, resultStatus, markerRms, angleDiff, ...
+        qualityText, ...
         'VariableNames', { ...
-            'ResultIndex', 'Bone', 'SnapshotGroup', 'Sequence', 'Packet', 'TimeRow', ...
-            'Timestamp', 'RawSegments', 'RawPixels', 'FacingSegments', ...
-            'FacingPixels', 'Status'});
+            'ResultIndex', 'Bone', 'Timestamp', 'Status', 'MarkerRmsMm', ...
+            'AngleDiffDeg', 'Quality'});
 
     % Keep review decisions separate from sortable table rows. Each logical
     % value uses the group's stable local ResultIndex.
@@ -519,9 +526,13 @@ figBrowser = uifigure( ...
     'CloseRequestFcn', @closeBrowser);
 
 % Place the three primary views from left to right as requested. The table
-% keeps a fixed width while both plot columns share the remaining space.
+% keeps a fixed width, just wide enough for its columns without sideways
+% scrolling, so both plot columns share as much space as possible. The Row
+% details box under the table has a fixed height of about seven text lines.
+dataPanelWidth = 620;
+rowDetailsHeight = 120;
 mainGrid = uigridlayout(figBrowser, [1, 3], ...
-    'ColumnWidth', {650, '1x', '1x'}, ...
+    'ColumnWidth', {dataPanelWidth, '1x', '1x'}, ...
     'Padding', [10, 10, 10, 10], ...
     'ColumnSpacing', 10);
 
@@ -567,37 +578,46 @@ clearAllButton = gobjects(0);
 selectionCountLabel = gobjects(0);
 exportSelectedButton = gobjects(0);
 
-% Review mode uses a small second row under the tabbed tables. Display mode
-% places the same tab group directly in the data panel grid.
+% Stack the left column from top to bottom: the tabbed tables take all free
+% height ('1x'), the Row details box keeps a fixed height, and review mode
+% adds its buttons in a last, compact row. Only the table grows or shrinks
+% when the window is resized, which suits long kinematic tables.
 if isReviewMode
-    tableGrid = uigridlayout(dataPanelGrid, [2, 1], ...
-        'RowHeight', {'1x', 34}, ...
-        'Padding', [0, 0, 0, 0], ...
-        'RowSpacing', 6);
-    tableGrid.Layout.Row = 1;
-    tableGrid.Layout.Column = 1;
-    resultsTableParent = tableGrid;
+    leftColumnRowHeights = {'1x', rowDetailsHeight, 34};
 else
-    resultsTableParent = dataPanelGrid;
+    leftColumnRowHeights = {'1x', rowDetailsHeight};
 end
+tableGrid = uigridlayout(dataPanelGrid, [numel(leftColumnRowHeights), 1], ...
+    'RowHeight', leftColumnRowHeights, ...
+    'Padding', [0, 0, 0, 0], ...
+    'RowSpacing', 6);
+tableGrid.Layout.Row = 1;
+tableGrid.Layout.Column = 1;
+resultsTableParent = tableGrid;
 
 % Configure column labels and edit permissions once because every directory
 % tab exposes the same record fields. Only Valid can be edited in review mode.
+% The two long headers use two lines, so their columns stay narrow. Status
+% takes the remaining width because its text length varies most.
+resultsColumnNames = { ...
+    'Index', 'Bone', 't', 'Status', sprintf('Marker\nRMS (mm)'), ...
+    sprintf('Angle\ndiff (%s)', char(176)), 'Quality'};
+resultsColumnWidths = {66, 56, 45, 'auto', 95, 70, 75};
+resultsColumnEditable = false(1, numel(resultsColumnNames));
 if isReviewMode
-    resultsColumnNames = { ...
-        'Valid', 'Index', 'Bone', 'Snapshot group', 'Sequence', 'Packet', 'Time row', ...
-        'Timestamp', 'Raw segments', 'Raw pixels', 'Facing segments', ...
-        'Facing pixels', 'Status'};
-    resultsColumnWidths = {55, 65, 50, 135, 70, 60, 70, 90, 90, 75, 100, 90, 'auto'};
-    resultsColumnEditable = [true, false(1, 12)];
-else
-    resultsColumnNames = { ...
-        'Index', 'Bone', 'Snapshot group', 'Sequence', 'Packet', 'Time row', ...
-        'Timestamp', 'Raw segments', 'Raw pixels', 'Facing segments', ...
-        'Facing pixels', 'Status'};
-    resultsColumnWidths = {65, 50, 135, 70, 60, 70, 90, 90, 75, 100, 90, 'auto'};
-    resultsColumnEditable = false(1, 12);
+    resultsColumnNames = [{'Valid'}, resultsColumnNames];
+    resultsColumnWidths = [{66}, resultsColumnWidths];
+    resultsColumnEditable = [true, resultsColumnEditable];
 end
+
+% Every column is centred. A uitable header always follows its column's
+% alignment, so this is the only way to centre the header text. Only the
+% Quality cell of a flagged row is coloured, so many flagged rows give one
+% amber column instead of an amber wall.
+qualityColumnIndex = find(strcmp(resultsColumnNames, 'Quality'));
+flaggedQualityStyle = uistyle( ...
+    'BackgroundColor', [0.98, 0.87, 0.62], ...
+    'FontColor', [0.52, 0.31, 0.04]);
 
 % Create one tab and table per source directory. The table and tab store their
 % group index so callbacks can recover the first part of the grouped identity.
@@ -637,6 +657,16 @@ if nGroups > 0
         resultsTables(groupIndex).SelectionChangedFcn = ...
             @handleSelectionChanged;
 
+        % Styles refer to rows of Data, which keeps the original acquisition
+        % order, so they stay attached to the right records after sorting.
+        addStyle(resultsTables(groupIndex), ...
+            uistyle('HorizontalAlignment', 'center'), 'column', 1:numel(resultsColumnNames));
+        flaggedRows = find(isFlaggedByGroup{groupIndex});
+        if ~isempty(flaggedRows)
+            addStyle(resultsTables(groupIndex), flaggedQualityStyle, 'cell', ...
+                [flaggedRows, repmat(qualityColumnIndex, numel(flaggedRows), 1)]);
+        end
+
         % Empty source groups stay visible as tabs but cannot emit row events.
         if nResultsByGroup(groupIndex) == 0
             resultsTables(groupIndex).Enable = 'off';
@@ -656,14 +686,25 @@ else
     noGroupsLabel.Layout.Column = 1;
 end
 
-% Add compact review actions below the table without reducing either image
-% axes. The buttons all operate on stable ResultIndex values, not visible rows.
+% Show the full quality reasons of the selected row in a read-only box under
+% the table. Its fixed height keeps the titles short and the table large; a
+% long list scrolls inside the box instead of pushing the table up.
+rowDetailsArea = uitextarea(tableGrid, ...
+    'Editable', 'off', ...
+    'FontName', 'Consolas', ...
+    'Value', {''}, ...
+    'Tag', 'snapshot_intersection_row_details');
+rowDetailsArea.Layout.Row = 2;
+rowDetailsArea.Layout.Column = 1;
+
+% Add compact review actions below the details box without reducing either
+% image axes. The buttons all operate on stable ResultIndex values.
 if isReviewMode
     reviewControlGrid = uigridlayout(tableGrid, [1, 4], ...
         'ColumnWidth', {85, 85, '1x', 120}, ...
         'Padding', [0, 0, 0, 0], ...
         'ColumnSpacing', 6);
-    reviewControlGrid.Layout.Row = 2;
+    reviewControlGrid.Layout.Row = 3;
     reviewControlGrid.Layout.Column = 1;
 
     selectAllButton = uibutton(reviewControlGrid, 'push', ...
@@ -1046,6 +1087,7 @@ end
         sceneHeadlight = gobjects(0);
         cla(imageAxes);
         cla(sceneAxes);
+        rowDetailsArea.Value = {''};
 
         if isempty(groupIndexToRender)
             imageMessage = 'No snapshot source directories are available.';
@@ -1432,6 +1474,10 @@ end
             snapshotPlanes(selectedGroupIndex).data(selectedResultIndex);
         currentIntersection = ...
             intersections(selectedGroupIndex).data(selectedResultIndex);
+
+        % Show this row's full quality reasons and its bone-pose verdict.
+        rowDetailsArea.Value = cellstr( ...
+            detailLinesByGroup{selectedGroupIndex}{selectedResultIndex});
 
         % Replace the previous 2D content before drawing the selected raw image.
         cla(imageAxes);

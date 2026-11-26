@@ -20,7 +20,7 @@ clear; clc;
 % Coordinate-frame convention used throughout this script:
 %   p_target = T_source_target * p_source
 % For example, T_image_ref maps an image-frame point into the ref frame.
-% Transform chains are composed from right to left. Therefore
+% Transform chains are composed from right to left. Therefore   
 % T_image_ref = T_probe_ref * T_image_probe first maps image -> probe, then
 % probe -> ref. The word "global" below refers to the tracking-system frame.
 
@@ -69,6 +69,13 @@ pinSelection                     = configuration.pinSelection;
 bonePoseMode                     = configuration.bonePoseMode;
 processingMode                   = configuration.processingMode;
 requiredRigidBodyNames           = configuration.requiredRigidBodyNames;
+% The QTM body name of each selected pin, for example C_F_PRO or C_T_DIS.
+% Their poses are fitted from the raw markers, so their marker columns are
+% checked when the CSV files are read.
+pinBoneCodes      = fieldnames(pinSelection);
+pinRigidBodyNames = cellfun(@(code) sprintf('C_%s_%s', code, pinSelection.(code)), ...
+                            pinBoneCodes, 'UniformOutput', false);
+qualityRule                      = configuration.qualityRule;
 ultrasoundIntersectionOutputPath = configuration.output.ultrasoundIntersectionOutputPath;
 
 fprintf('Preparing ultrasound and bone data in %s mode (%s)...\n', ...
@@ -103,7 +110,8 @@ emptySequencePairs = struct( ...
     'mhaPath', {}, ...
     'csvPath', {}, ...
     'sequence', {}, ...
-    'rigidBodies', {});
+    'rigidBodies', {}, ...
+    'rowQuality', {});
 sourceGroupTemplate = struct( ...
     'name', '', ...
     'bone', 'U', ...
@@ -165,7 +173,8 @@ for snapshotIndex = 1:numel(sourceDirectories)
         'mhaPath', '', ...
         'csvPath', '', ...
         'sequence', [], ...
-        'rigidBodies', table()), ...
+        'rigidBodies', table(), ...
+        'rowQuality', {{}}), ...
         1, numel(mhaFiles));
 
     % Inner file-pair loop for the current source folder:
@@ -183,13 +192,28 @@ for snapshotIndex = 1:numel(sourceDirectories)
         currentRigidBodies = readCSV_qualisysRigidBodiesV02(csvPath);
 
         % Every bone registration needs the tracked reference plus the pin
-        % selected for each bone. Check column names here so an error points to
-        % the exact CSV file rather than failing later during pose propagation.
+        % selected for each bone, and the quality rule also checks the probe.
+        % Check column names here so an error points to the exact CSV file
+        % rather than failing later during pose propagation.
         missingRigidBodyNames = setdiff(requiredRigidBodyNames, currentRigidBodies.Properties.VariableNames, 'stable');
         if ~isempty(missingRigidBodyNames)
             error('build_ultrasoundBone_intersectionData_poseModes:MissingRigidBody', ...
                   'CSV file "%s" does not contain rigid body "%s".', ...
                   csvPath, missingRigidBodyNames{1});
+        end
+
+        % The pin poses are fitted from the raw QTM markers later on, so each
+        % selected pin needs its <label>_x/_y/_z/_res columns. Older CSVs only
+        % hold QTM's 6DOF pose; stop here so the error names the exact file
+        % instead of failing after every image has been loaded.
+        for pinIndex = 1:numel(pinRigidBodyNames)
+            pinRecord = currentRigidBodies.(pinRigidBodyNames{pinIndex}){1};
+            if isempty(pinRecord.markerLabels)
+                error('build_ultrasoundBone_intersectionData_poseModes:MissingPinMarkers', ...
+                      ['CSV file "%s" has no marker columns for pin "%s". The pin pose ' ...
+                       'is fitted from raw markers, so the CSV must contain <label>_x/_y/_z/_res.'], ...
+                      csvPath, pinRigidBodyNames{pinIndex});
+            end
         end
 
         % Enforce the central alignment contract before checking whether any
@@ -211,12 +235,23 @@ for snapshotIndex = 1:numel(sourceDirectories)
                   mhaPath);
         end
 
+        % Check the QTM residuals of every CSV row once, here, against the
+        % fixed limits from the config. The planes, bone poses and
+        % intersections built later each pick the bodies they depend on from
+        % this one result. The check only labels rows; nothing is removed.
+        rowQuality = cell(1, numberOfRows);
+        for rowIndex = 1:numberOfRows
+            rowQuality{rowIndex} = checkRigidBodyQuality( ...
+                currentRigidBodies(rowIndex, :), requiredRigidBodyNames, qualityRule);
+        end
+
         % Store paths beside parsed data so every later warning or provenance
         % record can be traced back to its original acquisition pair.
         sequencePairs(sequenceIndex).mhaPath = mhaPath;
         sequencePairs(sequenceIndex).csvPath = csvPath;
         sequencePairs(sequenceIndex).sequence = currentSequence;
         sequencePairs(sequenceIndex).rigidBodies = currentRigidBodies;
+        sequencePairs(sequenceIndex).rowQuality = rowQuality;
     end
 
     % Finish this outer group only after all of its pairs passed validation.
@@ -274,6 +309,21 @@ S_image_probe = vecnorm(R_image_probe_raw, 2, 1);
 % where 0 <= u <= W and 0 <= v <= H. ex and ey are unit directions in ref,
 % n is the plane normal, and p0 is the image origin in ref.
 
+% Every plane, bone pose and intersection carries one quality label with the
+% same fields (see combineRowQuality). isValid answers "could this be
+% computed at all?"; quality answers "can the QTM data behind it be trusted?".
+% A flagged record is still used everywhere; the label only informs the user.
+% This template marks a record that has not been checked yet.
+qualityTemplate = struct( ...
+    'passed', false, ...                   % True when no CSV row behind it was flagged.
+    'reasons', strings(1, 0), ...          % Readable problem texts; empty when passed.
+    'rowsChecked', 0, ...                  % Number of CSV rows the record is built from.
+    'rowsFlagged', 0);                     % How many of those rows had a problem.
+
+% An image plane is placed with the probe and reference poses, so only those
+% two bodies decide its quality. A femur pin problem must not flag it.
+planeQualityBodyNames = {'B_N_REF', 'B_N_PRB'};
+
 % Use NaN geometry in the template because zero would look like a valid pose
 % at the ref origin. Metadata and raw images can still be filled for invalid
 % kinematic records, while isValid tells later code whether geometry is usable.
@@ -298,7 +348,8 @@ planeTemplate = struct( ...
     'packetIndex', 0, ...                  % Original packet position inside the MHA file.
     'rigidBodyRowIndex', 0, ...            % Matching row position inside the CSV file.
     'isValid', false, ...                  % True only when plane geometry can be used.
-    'status', 'Not prepared');             % Human-readable reason for success or failure.
+    'status', 'Not prepared', ...          % Human-readable reason for success or failure.
+    'quality', qualityTemplate);           % QTM quality label of ref and probe in this row.
 
 % snapshotPlanes mirrors the acquisition-folder hierarchy. Keeping this outer
 % grouping makes equally numbered sourceIndex values safe in different folders.
@@ -353,6 +404,7 @@ for snapshotIndex = 1:numel(sourceGroups)
             currentPlane.sequenceIndex      = sequenceIndex;
             currentPlane.packetIndex        = packetIndex;
             currentPlane.rigidBodyRowIndex  = packetIndex;
+            currentPlane.quality            = combineRowQuality(currentPair.rowQuality(packetIndex), planeQualityBodyNames);
             % The MHA reader stores image memory as [width, height]. The
             % intersection interface names the second dimension nRows and the
             % first dimension nCols, matching the established workflow.
@@ -466,8 +518,15 @@ boneUnits = coupleBonesAndPins(loadedCtData.bones, loadedCtData.bonepins, pinSel
 %% CALCULATE THE BONE POSE FROM EACH PAIRED CSV ROW
 % This is the central rigid-transform section of the workflow.
 %
-% Qualisys measures both the reference object and the selected bone pin in its
-% global tracking frame. For every CSV row i we first calculate:
+% The reference pose comes from QTM's 6DOF output, as for the probe. The pin
+% pose does not: QTM computes it by fitting a hand-entered marker template, and
+% a template that differs from the CT marker geometry silently rotates the
+% bone (the 2026-11-18 femur error). Instead, estimatePinPoseFromMarkers fits
+% the CT marker centres onto the raw markers QTM measured in that row. That
+% pose depends only on the CT model and the cameras, never on QTM's template.
+% It is returned as T_pin_global, the same quantity QTM reports.
+%
+% For every CSV row i we then calculate:
 %
 %   T_pin_ref_i = T_ref_global_i \ T_pin_global_i
 %
@@ -487,6 +546,16 @@ boneUnits = coupleBonesAndPins(loadedCtData.bones, loadedCtData.bonepins, pinSel
 % into ref. Mesh vertices are CT-frame points, so they use T_CT_ref directly;
 % T_bone_ref is for the anatomical coordinate axes, not for mesh vertices.
 
+% Every pose also says how well the measured markers match the CT model. This
+% is a description, not a rule: unlike quality, it has no agreed limits and
+% never flags, removes or weights anything. quality asks whether the cameras
+% saw the markers clearly; markerCTFit asks whether the markers match the CT
+% centres and whether QTM's template agrees with them. NaN means "not fitted".
+markerCTFitTemplate = struct( ...
+    'rmsMm', NaN, ...                      % Overall gap between CT marker centres and measured markers after the fit (mm).
+    'markerResidualsMm', nan(4, 1), ...    % Gap per marker, marker order 1-4 (mm).
+    'rotationDifferenceDeg', NaN);         % Rotation between our pin pose (CT centres) and QTM's pin pose (QTM template), degrees; NaN if QTM had no pose.
+
 % Every per-row record uses the same fields. NaN transforms clearly distinguish
 % an unavailable pose from a real identity transform.
 poseDataTemplate = struct( ...
@@ -501,7 +570,9 @@ poseDataTemplate = struct( ...
     'status', 'Not prepared', ...          % Explanation retained for invalid kinematic rows.
     'T_pin_ref', nan(4, 4), ...            % Selected tracked pin expressed in ref.
     'T_CT_ref', nan(4, 4), ...             % CT frame expressed in ref; used for mesh points.
-    'T_bone_ref', nan(4, 4));              % Anatomical bone frame expressed in ref.
+    'T_bone_ref', nan(4, 4), ...           % Anatomical bone frame expressed in ref.
+    'quality', qualityTemplate, ...        % QTM quality label of ref and this pin.
+    'markerCTFit', markerCTFitTemplate);   % How well the measured pin markers match the CT model.
 
 % Store the heavy CT mesh once per bone. The data array then remains small in
 % perDataRow mode because it contains transforms rather than repeated meshes.
@@ -519,6 +590,11 @@ validBonePoses = struct( ...
     'ctPostProcessedMatFile', string(fullfile_bonectpostprocess), ...
     'bonePoses', repmat(bonePoseTemplate, 1, numel(boneUnits)));
 
+% Static modes keep only one reduced pose per bone, but the browser shows the
+% marker fit of every row. Keep each bone's per-row records here so every
+% intersection can later copy the fit of its own CSV row.
+rowPosesByBone = cell(1, numel(boneUnits));
+
 % Outer bone loop:
 % Prepare one complete pose result for each coupled CT bone and selected pin.
 % Femur and tibia are independent, so a missing pin measurement for one bone
@@ -533,6 +609,12 @@ for boneIndex = 1:numel(boneUnits)
     % for example C_F_PRO or C_T_DIS.
     pinRigidBodyName = sprintf('C_%s_%s', currentUnit.bone, currentUnit.selectedPinPlace);
     allPoseRows      = repmat(poseDataTemplate, 1, 0);
+
+    % A bone pose is built from the reference and this bone's pin, so only
+    % those two bodies decide its quality. The per-row check results are kept
+    % beside allPoseRows so an averaged pose can be labelled by all its rows.
+    poseQualityBodyNames = {'B_N_REF', pinRigidBodyName};
+    allPoseRowQualities  = cell(1, 0);
 
     % Source-group loop for the current bone:
     % Collect this bone's selected-pin pose from every source folder. The stable
@@ -571,19 +653,37 @@ for boneIndex = 1:numel(boneUnits)
                 currentPose.packetIndex        = rowIndex;
                 currentPose.rigidBodyRowIndex  = rowIndex;
                 currentPose.rigidBodyTimestamp = currentPair.rigidBodies.Timestamps(rowIndex);
+                currentPose.quality            = combineRowQuality(currentPair.rowQuality(rowIndex), poseQualityBodyNames);
+
+                % Fit this row's measured pin markers to the CT marker centres.
+                % All four markers must be visible; otherwise the fit is
+                % invalid and its status explains why.
+                pinPose = estimatePinPoseFromMarkers(currentPin, pinRecord);
+
+                % Record how well the markers matched the CT model. The rotation
+                % compares our pose with QTM's own 6DOF pose of the same pin:
+                % about 0.01 deg when QTM holds the same centres as the CT
+                % model, larger when its template differs. Only the rotation
+                % parts are compared, so a shift does not enter this number.
+                currentPose.markerCTFit.rmsMm             = pinPose.fitRms;
+                currentPose.markerCTFit.markerResidualsMm = pinPose.markerFitResiduals;
+                if pinPose.isValid && pinRecord.isValid
+                    R_difference = pinRecord.T(1:3, 1:3).' * pinPose.T_pin_global(1:3, 1:3);
+                    currentPose.markerCTFit.rotationDifferenceDeg = acosd(min(1, max(-1, (trace(R_difference) - 1) / 2)));
+                end
 
                 % Preserve invalid rows with their provenance instead of
                 % inventing a pose or allowing NaNs into matrix operations.
                 if ~referenceRecord.isValid
                     currentPose.status = 'Invalid: CSV reference pose is unavailable.';
-                elseif ~pinRecord.isValid
-                    currentPose.status = sprintf('Invalid: CSV pin pose %s is unavailable.', pinRigidBodyName);
+                elseif ~pinPose.isValid
+                    currentPose.status = sprintf('Invalid: marker fit of pin %s failed. %s', pinRigidBodyName, pinPose.status);
                 else
                     % Both inputs map their local frames into the same global
                     % tracking frame. Left division cancels that shared target
                     % frame and expresses the pin relative to ref.
                     T_ref_global = referenceRecord.T;
-                    T_pin_global = pinRecord.T;
+                    T_pin_global = pinPose.T_pin_global;
                     T_pin_ref    = T_ref_global \ T_pin_global;
 
                     % Use the CT-observed pin as the bridge from CT to ref.
@@ -604,7 +704,8 @@ for boneIndex = 1:numel(boneUnits)
                 end
                 % Append every raw row. Reduction is deliberately postponed
                 % until all groups have contributed their relative poses.
-                allPoseRows(end + 1) = currentPose; %#ok<SAGROW>
+                allPoseRows(end + 1) = currentPose;
+                allPoseRowQualities(end + 1) = currentPair.rowQuality(rowIndex);
             end
         end
     end
@@ -666,6 +767,19 @@ for boneIndex = 1:numel(boneUnits)
         selectedPoseData.isValid           = true;
         selectedPoseData.status            = sprintf('Valid: averaged %d relative pose(s).', numel(validPoses));
 
+        % Label the mean pose by every row that went into it. Flagged rows
+        % are still averaged; the label says how many there were and why.
+        selectedPoseData.quality = combineRowQuality( ...
+            allPoseRowQualities(validPoseIndices), poseQualityBodyNames);
+
+        % Keep the worst marker fit over the averaged rows, so one poorly
+        % matching row is not hidden by the mean. Per-marker gaps take the
+        % maximum of each marker separately.
+        validFits = [validPoses.markerCTFit];
+        selectedPoseData.markerCTFit.rmsMm = max([validFits.rmsMm]);
+        selectedPoseData.markerCTFit.markerResidualsMm = max([validFits.markerResidualsMm], [], 2);
+        selectedPoseData.markerCTFit.rotationDifferenceDeg = max([validFits.rotationDifferenceDeg]);
+
     else
         % CSV time defines first and last across all source folders. min/max
         % returns the first occurrence when two valid samples share a timestamp.
@@ -698,6 +812,7 @@ for boneIndex = 1:numel(boneUnits)
     validBonePoses.bonePoses(boneIndex).meshCT    = currentBone.mesh;
     validBonePoses.bonePoses(boneIndex).T_bone_CT = currentBone.T_bone_CT;
     validBonePoses.bonePoses(boneIndex).data      = selectedPoseData;
+    rowPosesByBone{boneIndex}                     = allPoseRows;
 end
 
 %% COMPUTE INTERSECTIONS WITH THE MATCHING BONE POSE
@@ -730,7 +845,9 @@ intersectionTemplate = struct( ...
     'segmentFacingScore', [], ...           % Facing score aligned with raw segments.
     'timestamp', [], ...                    % Copy of the source MHA timestamp.
     'isValid', false, ...                   % True after geometry completes successfully.
-    'status', 'Not computed');              % Computed or a clear skip explanation.
+    'status', 'Not computed', ...           % Computed or a clear skip explanation.
+    'quality', qualityTemplate, ...         % QTM quality label of ref, probe and this pin.
+    'markerCTFit', markerCTFitTemplate);    % Marker fit of this folder's pin in this CSV row.
 
 % The intersections hierarchy mirrors snapshotPlanes exactly. Consequently,
 % snapshotPlanes(g).data(k) and intersections(g).data(k) always refer to the
@@ -771,6 +888,34 @@ for groupIndex = 1:numel(snapshotPlanes)
         % traceable to the original ultrasound acquisition.
         currentIntersection.timestamp = currentPlane.timestamp;
 
+        % An intersection uses the image plane (ref + probe) and the mesh of
+        % this folder's bone (ref + its pin). Label it by those bodies in its
+        % own CSV row only, so a noisy femur marker never flags a tibia image.
+        % Folders without a known bone have no pin and keep ref + probe.
+        intersectionQualityBodyNames = planeQualityBodyNames;
+        if isfield(pinSelection, currentPlane.bone)
+            intersectionQualityBodyNames{end + 1} = sprintf('C_%s_%s', ...
+                currentPlane.bone, pinSelection.(currentPlane.bone));
+        end
+        currentPair = sourceGroups(currentPlane.snapshotIndex).sequencePairs(currentPlane.sequenceIndex);
+        currentIntersection.quality = combineRowQuality( ...
+            currentPair.rowQuality(currentPlane.rigidBodyRowIndex), intersectionQualityBodyNames);
+
+        % Select the CT bone named by the source folder. Unknown folders stay in
+        % the results but cannot be intersected with an arbitrary anatomy.
+        boneIndex = find(strcmp(boneCodes, currentPlane.bone), 1);
+
+        % Copy the marker fit of this folder's pin in this same CSV row, even
+        % when the static mesh comes from an averaged pose. The browser then
+        % shows how well each row's markers matched the CT model.
+        if ~isempty(boneIndex)
+            rowPoses = rowPosesByBone{boneIndex};
+            rowMatch = [rowPoses.snapshotIndex] == currentPlane.snapshotIndex & ...
+                       [rowPoses.sequenceIndex] == currentPlane.sequenceIndex & ...
+                       [rowPoses.rigidBodyRowIndex] == currentPlane.rigidBodyRowIndex;
+            currentIntersection.markerCTFit = rowPoses(find(rowMatch, 1)).markerCTFit;
+        end
+
         % A plane without a valid pose cannot define 3D geometry in ref. Keep
         % its aligned result slot and carry the plane's reason forward.
         if ~currentPlane.isValid
@@ -779,9 +924,7 @@ for groupIndex = 1:numel(snapshotPlanes)
             continue;
         end
 
-        % Select the CT bone named by the source folder. Unknown folders stay in
-        % the results but cannot be intersected with an arbitrary anatomy.
-        boneIndex = find(strcmp(boneCodes, currentPlane.bone), 1);
+        % Unknown folders have no CT bone, so no intersection is calculated.
         if isempty(boneIndex)
             currentIntersection.status = sprintf('Skipped: no CT bone for code "%s".', currentPlane.bone);
             intersections(groupIndex).data(planeIndex) = currentIntersection;
@@ -873,6 +1016,59 @@ for groupIndex = 1:numel(snapshotPlanes)
 
         intersections(groupIndex).data(planeIndex) = currentIntersection;
     end
+end
+
+%% REPORT WHAT THE QTM QUALITY RULE FLAGGED
+% The quality rule labels data but never removes it, so print what it found
+% on every run. First one row per source folder, counting only the bodies
+% that folder's intersections depend on (ref, probe and that bone's pin).
+groupNames        = {sourceGroups.name};
+groupRowQualities = cell(1, numel(sourceGroups));
+groupBodyNames    = cell(1, numel(sourceGroups));
+for groupIndex = 1:numel(sourceGroups)
+    currentGroup = sourceGroups(groupIndex);
+    groupRowQualities{groupIndex} = [cell(1, 0), currentGroup.sequencePairs.rowQuality];
+    groupBodyNames{groupIndex} = planeQualityBodyNames;
+    if isfield(pinSelection, currentGroup.bone)
+        groupBodyNames{groupIndex}{end + 1} = sprintf('C_%s_%s', ...
+            currentGroup.bone, pinSelection.(currentGroup.bone));
+    end
+end
+printRigidBodyQualitySummary(groupNames, groupRowQualities, groupBodyNames, qualityRule);
+
+% Then one line per bone pose. A static pose stands for many rows, so also
+% print its reasons; a perDataRow series carries a label on every row.
+for boneIndex = 1:numel(validBonePoses.bonePoses)
+    currentBonePose = validBonePoses.bonePoses(boneIndex);
+    poseQualities   = [currentBonePose.data.quality];
+    fprintf('  Bone %s pose: %d of %d CSV row(s) behind it flagged.\n', ...
+        currentBonePose.bone, sum([poseQualities.rowsFlagged]), sum([poseQualities.rowsChecked]));
+    if processingMode == "static"
+        for reasonIndex = 1:numel(poseQualities.reasons)
+            fprintf('     %s\n', poseQualities.reasons(reasonIndex));
+        end
+    end
+end
+
+%% REPORT HOW WELL THE PIN MARKERS MATCH THE CT MODEL
+% markerCTFit only describes the poses, so print it on every run: a marker
+% that moved since the CT scan shows up as a large gap, and the rotation tells
+% which template QTM had loaded. A static pose already holds the worst value
+% of its averaged rows; a perDataRow series is summarised over its rows.
+fprintf('Marker fit of the CT pin model (description only, nothing is flagged):\n');
+for boneIndex = 1:numel(validBonePoses.bonePoses)
+    currentBonePose = validBonePoses.bonePoses(boneIndex);
+    poseFits        = [currentBonePose.data([currentBonePose.data.isValid]).markerCTFit];
+    if isempty(poseFits)
+        fprintf('  Bone %s: no valid marker fit.\n', currentBonePose.bone);
+        continue
+    end
+    % The marker with the largest gap anywhere is usually the one to inspect.
+    [worstMarkerGapMm, worstMarkerNumber] = max(max([poseFits.markerResidualsMm], [], 2));
+    fprintf(['  Bone %s: fit rms max %.2f mm (median %.2f), largest marker gap %.2f mm ' ...
+             '(marker %d), rotation vs QTM pose max %.2f deg.\n'], ...
+             currentBonePose.bone, max([poseFits.rmsMm]), median([poseFits.rmsMm]), ...
+             worstMarkerGapMm, worstMarkerNumber, max([poseFits.rotationDifferenceDeg]));
 end
 
 %% DISPLAY THE PREPARED STATIC OR KINEMATIC RESULTS
