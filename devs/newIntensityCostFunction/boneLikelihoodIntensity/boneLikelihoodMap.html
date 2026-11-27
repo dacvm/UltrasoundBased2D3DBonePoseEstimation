@@ -409,6 +409,8 @@ comparison: \(n = 0\) gives every point weight 1, and \(S = 1\) everywhere reduc
   <tr><td>\(t\)</td><td>Tissue level: typical brightness of soft-tissue speckle</td><td>grey level</td></tr>
   <tr><td>\(h\)</td><td>Thickness of the bone echo along depth, measured on our images (width at half height)</td><td>mm</td></tr>
   <tr><td>\(\sigma_d\)</td><td>Width of the depth Gaussian in \(R\), \(\sigma_d = h / \sqrt{2\pi} \approx h / 2.5\)</td><td>mm</td></tr>
+  <tr><td>\(j\), \(k_j\)</td><td>Row offset from the current pixel in the depth average (0 = the pixel itself, + = deeper); Gaussian weight of that row</td><td>rows, –</td></tr>
+  <tr><td>\(T\), \(\tau\)</td><td>Thickness along depth of a bone band; of a thin layer line (used in the examples of section 5.1)</td><td>mm</td></tr>
   <tr><td>\(g\)</td><td>Gap: depth skipped right below a pixel before its window starts</td><td>mm</td></tr>
   <tr><td>\(L\)</td><td>Window length: depth range looked at below the gap</td><td>mm</td></tr>
   <tr><td>\(L_{\min}\)</td><td>Shortest usable window near the bottom edge</td><td>mm</td></tr>
@@ -443,12 +445,18 @@ First average each pixel with its neighbours above and below it, along depth onl
 Gaussian weights:
 </p>
 \[
-  \bar I(u, v) = \frac{\sum_{j} w_j \, I(u, v + j)}{\sum_{j} w_j},
+  \bar I(u, v) = \frac{\sum_{j} k_j \, I(u, v + j)}{\sum_{j} k_j},
   \qquad
-  w_j = \exp\!\left( -\frac{(j\,\Delta_v)^2}{2\sigma_d^2} \right).
+  k_j = \exp\!\left( -\frac{(j\,\Delta_v)^2}{2\sigma_d^2} \right).
 \]
 <p>
-The sums run over the rows within \(3\sigma_d\) that lie inside the image, so the top and bottom edges are not darkened. The width
+Here \(j\) is a whole-number row offset: \(j = 0\) is the pixel itself, \(j = +1\) the row just below it (deeper) and \(j = -1\) the
+row just above it, so \(j\,\Delta_v\) is the depth distance in mm. \(k_j\) is the Gaussian weight of that row: largest at \(j = 0\)
+and smaller further away.
+</p>
+<p>
+The sums run over \(j = -J, \dots, J\) with \(J = \lceil 3\sigma_d / \Delta_v \rceil\) (the rows within \(3\sigma_d\)), keeping only
+the rows that lie inside the image (\(1 \le v + j \le N_v\)), so the top and bottom edges are not darkened. The width
 comes from the measured thickness \(h\) of the bone echo (see "Choosing the echo thickness" below):
 </p>
 \[
@@ -474,11 +482,11 @@ keeps its brightness. Bone and layer lines are both long sideways, so averaging 
 </p>
 <div class="table-wrap"><table>
   <tr><th>Bright structure along depth</th><th>Peak score \(R\)</th><th>Example (\(h = 2.4\) mm)</th></tr>
-  <tr><td>Thin line, thickness \(t \ll \sigma_d\)</td><td>\(\approx t / h\)</td><td>\(t = 0.4\) mm: about 0.17</td></tr>
+  <tr><td>Thin line, thickness \(\tau \ll \sigma_d\)</td><td>\(\approx \tau / h\)</td><td>\(\tau = 0.4\) mm: about 0.17</td></tr>
   <tr><td>Band of thickness \(T\)</td><td>\(\operatorname{erf}\!\bigl(T / (2\sqrt{2}\,\sigma_d)\bigr)\)</td><td>\(T = h\): about 0.8; \(T \ge 2h\): about 1</td></tr>
 </table></div>
 <p>
-The choice \(\sigma_d = h/\sqrt{2\pi}\) is what makes a thin line score \(t/h\), the same as a box average of height \(h\).
+The choice \(\sigma_d = h/\sqrt{2\pi}\) is what makes a thin line score \(\tau/h\), the same as a box average of height \(h\).
 The best \(h\) is the thickness of the bone echo itself:
 </p>
 <ul>
@@ -500,7 +508,7 @@ differ in how the cost behaves as a predicted bone line moves across a band:
 </p>
 <div class="table-wrap"><table>
   <tr><th></th><th>Box, height \(h\)</th><th>Gaussian, \(\sigma_d\) (chosen)</th></tr>
-  <tr><td>Meaning</td><td>Fraction of the window filled by echo; a thin line scores exactly \(t/h\)</td><td>Centre weighted more; a thin line scores about \(t/h\)</td></tr>
+  <tr><td>Meaning</td><td>Fraction of the window filled by echo; a thin line scores exactly \(\tau/h\)</td><td>Centre weighted more; a thin line scores about \(\tau/h\)</td></tr>
   <tr><td>Inside a thick band</td><td>Flat top: every position inside the band scores the same</td><td>A peak at the centre of the band</td></tr>
   <tr><td>Cost as the line moves</td><td>Kinks where the window edge crosses the echo</td><td>Changes smoothly</td></tr>
   <tr><td>Code</td><td>New</td><td>Already exists (<code>blurWithGaussian</code>)</td></tr>
@@ -526,7 +534,7 @@ the layer line. The cost is \(1 - \text{mean } R\) along that line: the cost of 
     <span id="r3TOut" style="min-width:110px"></span>
   </div>
   <div class="controls">
-    <span style="min-width:150px">Layer line thickness \(t\)</span>
+    <span style="min-width:150px">Layer line thickness \(\tau\)</span>
     <input type="range" id="r3t" min="0.2" max="2" step="0.2" value="0.4" aria-label="Layer line thickness in millimetres">
     <span id="r3tOut" style="min-width:110px"></span>
   </div>
@@ -555,7 +563,7 @@ the layer line. The cost is \(1 - \text{mean } R\) along that line: the cost of 
 <p>
 Things to try: tick the box and compare the dips around (Delta = 0). At the default \(T = h\) the box gives a V with a sharp tip and kinks
 at its sides, the Gaussian a smooth bowl; raise \(T\) to 4 mm and the box dip gets a flat bottom, where every position inside the
-band costs the same. Set \(T = t = 0.4\) mm (like the tibia images) and see both dips become equally deep; raise \(\sigma_d\) well above \(T/2.5\) and see the bone dip get shallower too.
+band costs the same. Set \(T = \tau = 0.4\) mm (like the tibia images) and see both dips become equally deep; raise \(\sigma_d\) well above \(T/2.5\) and see the bone dip get shallower too.
 Each dip is only about \(T\) plus a few \(\sigma_d\) wide, so a predicted line further away gets no pull: that is the reach
 question of section 5.4.
 </p>
@@ -981,7 +989,7 @@ this order; each one can stop or change the design before the next.
 Synthetic images with known answers, so the tests need no ground truth (full list in <code>notes.md</code>, Test plan):
 </p>
 <ul>
-  <li>Exact values of \(R\), \(S\), \(B\) for a single column; a thin line peaks at \(R \approx t/h\), a thick band at \(R \approx 1\).</li>
+  <li>Exact values of \(R\), \(S\), \(B\) for a single column; a thin line peaks at \(R \approx \tau/h\), a thick band at \(R \approx 1\).</li>
   <li>Layer line with speckle below versus bone band with background below: \(B\) of the bone is clearly higher.</li>
   <li>Trailing echoes: a small gap lowers the bone's \(S\); \(g \ge \tau\) restores it. Bottom-edge rule as in section 5.2.</li>
   <li>The map function receives no segmentation fields; the cost runs on data without <code>boneSurfaceMeasurements</code>.</li>

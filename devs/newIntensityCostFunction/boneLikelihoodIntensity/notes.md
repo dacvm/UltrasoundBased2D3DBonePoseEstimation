@@ -28,6 +28,8 @@ dim even at the correct pose. No segmentation output is used anywhere.
 | $b$, $p$, $t$ | Background, echo peak and tissue levels of one image | 0–255 |
 | $h$ | Bone echo thickness along depth, measured on our images (width at half height) | mm |
 | $\sigma_d$ | Standard deviation of the depth Gaussian in $R$, $\sigma_d = h/\sqrt{2\pi} \approx h/2.5$ | mm |
+| $j$, $k_j$ | Row offset in the depth average (0 = the pixel itself, + = deeper); Gaussian weight of that row | rows, – |
+| $T$, $\tau$ | Thickness along depth of a bone band; of a thin layer line (examples only) | mm |
 | $g$, $L$, $L_{\min}$ | Gap below the pixel, window length, shortest usable window | mm |
 | $\mathbf{n}_f$ | Outward unit normal of mesh face $f$ at the candidate pose | – |
 | $\mathbf{e}_y$ | Unit image depth axis in 3D (`plane.ey`); the beam direction for a linear probe | – |
@@ -42,17 +44,18 @@ $\operatorname{clip}(x) = \min(1, \max(0, x))$.
 Reflection score: a Gaussian average along depth only (same column, nothing sideways), then a
 rescale from background to echo peak:
 
-$$\bar I(u,v) = \frac{\sum_{j} w_j\, I(u, v+j)}{\sum_{j} w_j}, \qquad
-w_j = \exp\!\left(-\frac{(j\,\Delta_v)^2}{2\sigma_d^2}\right), \qquad \sigma_d = \frac{h}{\sqrt{2\pi}}$$
+$$\bar I(u,v) = \frac{\sum_{j} k_j\, I(u, v+j)}{\sum_{j} k_j}, \qquad
+k_j = \exp\!\left(-\frac{(j\,\Delta_v)^2}{2\sigma_d^2}\right), \qquad \sigma_d = \frac{h}{\sqrt{2\pi}}$$
 
 $$R(u,v) = \operatorname{clip}\!\left(\frac{\bar I(u,v) - b}{p - b}\right)$$
 
-The sums run over rows with $|j\,\Delta_v| \le 3\sigma_d$ that lie inside the image, so the top and
+$j$ is a whole-number row offset ($0$ = the pixel itself, $+1$ = one row deeper) and $k_j$ its
+Gaussian weight. The sums run over rows with $|j\,\Delta_v| \le 3\sigma_d$ that lie inside the image, so the top and
 bottom edges are not darkened. This is exactly `blurWithGaussian` in `smoothUltrasoundImages.m`
 with sigma along the image width set to 0 and sigma along the height set to $\sigma_d / \Delta_v$.
 
-Why $\sigma_d = h/\sqrt{2\pi}$: a thin line of thickness $t \ll \sigma_d$ then gets the peak score
-$R \approx t/h$, the same as with a box average of height $h$. A band of thickness $T$ peaks at
+Why $\sigma_d = h/\sqrt{2\pi}$: a thin line of thickness $\tau \ll \sigma_d$ then gets the peak score
+$R \approx \tau/h$, the same as with a box average of height $h$. A band of thickness $T$ peaks at
 $R = \operatorname{erf}\!\bigl(T / (2\sqrt{2}\,\sigma_d)\bigr)$: about 0.8 at $T = h$ and about 1 at $T \ge 2h$.
 
 Nothing-below score, with window rows
@@ -242,7 +245,7 @@ hand per image.
 Synthetic images with known answers, so the tests need no ground truth:
 
 1. **Single column, exact values.** Background 16 with one bright band: check $R$, $\mu$, $S$, $B$ by hand.
-   A thin line ($t \ll \sigma_d$) peaks at $R \approx t/h$; a band with $T \ge 2h$ peaks at $R \approx 1$.
+   A thin line ($\tau \ll \sigma_d$) peaks at $R \approx \tau/h$; a band with $T \ge 2h$ peaks at $R \approx 1$.
    Smoothing is along depth only: an image that varies only sideways is unchanged by $\bar I$.
 2. **Layer vs bone.** Bright line with speckle below versus bright band with background below: $B$ of the bone is clearly higher.
 3. **Trailing echoes.** Faint echoes 2–4 mm under the bone: small $g$ lowers the bone's $S$; $g \ge \tau$ restores it.
