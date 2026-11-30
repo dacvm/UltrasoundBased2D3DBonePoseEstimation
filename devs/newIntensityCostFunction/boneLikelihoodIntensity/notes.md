@@ -3,10 +3,10 @@
 Implementation reference for the bone-likelihood intensity term. Background, figures and an
 interactive demo are in [`boneLikelihoodMap.html`](boneLikelihoodMap.html); keep both files in sync.
 
-**Status (2026-11-13):** designed, not implemented, not yet tested on real images. The reflection
+**Status (2026-11-30):** designed, not implemented, not yet tested on real images. The reflection
 score `R` now uses a Gaussian along depth with a fixed, measured echo thickness. Open choice O3
 (uneven bone brightness) now has a proposed answer: incidence weighting of the sample points
-(see Design history).
+(see Design history). Reach (O2) is decided: blur the map and rescale it per image.
 
 ## Idea in one paragraph
 
@@ -28,6 +28,7 @@ dim even at the correct pose. No segmentation output is used anywhere.
 | $b$, $p$, $t$ | Background, echo peak and tissue levels of one image | 0–255 |
 | $h$ | Bone echo thickness along depth, measured on our images (width at half height) | mm |
 | $\sigma_d$ | Standard deviation of the depth Gaussian in $R$, $\sigma_d = h/\sqrt{2\pi} \approx h/2.5$ | mm |
+| $\sigma_r$ | Standard deviation of the 2D reach blur applied to $B$ (see Reach) | mm |
 | $j$, $k_j$ | Row offset in the depth average (0 = the pixel itself, + = deeper); Gaussian weight of that row | rows, – |
 | $T$, $\tau$ | Thickness along depth of a bone band; of a thin layer line (examples only) | mm |
 | $g$, $L$, $L_{\min}$ | Gap below the pixel, window length, shortest usable window | mm |
@@ -79,7 +80,7 @@ $$C_B = 1 - \frac{1}{N_{\text{planes}}}\sum_{i=1}^{N_{\text{planes}}}
 \frac{\sum_{m=1}^{M_i} w_{im}\,\hat B_i(\mathbf{s}_{im})}{\sum_{m=1}^{M_i} w_{im}},
 \qquad w_{im} = c_{im}^{\,n}$$
 
-where $\hat B_i$ is $B_i$ after the reach step (open choice O2 below) and $c_{im}$ is the incidence
+where $\hat B_i$ is $B_i$ after the reach step (see Reach below) and $c_{im}$ is the incidence
 of the mesh face that sample point $\mathbf{s}_{im}$ lies on (see Incidence weighting). With
 $n = 0$ every weight is 1 and the inner sum is the plain mean $\frac{1}{M_i}\sum_m \hat B_i$.
 Read $\hat B_i$ with `interp2` exactly as `cost_intensityLine` reads the blurred image (same
@@ -100,6 +101,32 @@ The current term uses one $\sigma$ for two jobs that pull in opposite directions
 large $\sigma$) and telling thick echoes from thin lines (needs $\sigma_d \approx h/2.5$). A large
 $\sigma$ dilutes the bone too, which is why the term barely changes during a run. `R` keeps only the
 second job; reach is handled separately (O2).
+
+## Reach (answer to O2)
+
+**Problem.** $B$ is sharp: high only on the bone band, about 0 elsewhere. Read directly, a predicted
+line a few mm off the bone reads 0 at every nearby pose, so the cost is flat and the optimizer gets
+no hint which way to move.
+
+**Answer.** Blur each map with a 2D Gaussian of width $\sigma_r$ (`reachSigmaMm`) and divide it by
+its own maximum:
+
+$$\hat B_i = \frac{G_{\sigma_r} * B_i}{\max\,(G_{\sigma_r} * B_i)}$$
+
+The blur gives the pull from a distance; the rescale brings the bone peak back to 1, so the full
+0–1 range is used (plain blurring of the current term caps the peak near 0.24). It is computed once
+per image during preparation, together with $B$, so it adds nothing per pose. $\sigma_r = 0$ means
+no reach step ($\hat B = B$), the "off" value for comparisons. Reuse `blurWithGaussian` as for $R$.
+
+**Why it uses no recognition.** Both steps are filters applied the same way to every image. No pixel
+is labelled bone or not-bone. The maximum is a per-image statistic, like $b$ and $p$, not a decision
+about any pixel.
+
+**Rejected: a distance-based score** $\tfrac12 (d/\sigma)^2$ with a cap, where $d$ is the distance from
+a sample point to the nearest bone-like pixel. Measuring $d$ needs a target, and deciding which
+pixels are "bone-like" is recognition (a segmentation step), even in a soft, $B$-weighted form. That
+breaks the rule that the term uses image intensity and filters only. Its one advantage, being in
+the same unit as the P-IMLOP position term, is left to the weighting in the combined model (O4).
 
 ## Incidence weighting (answer to O3)
 
@@ -159,6 +186,7 @@ points have high weight.
 | $L$ | `belowWindowMm` | dataset | 6.4 mm; must stop above the reverberation line (about one bone depth further down) | proposed |
 | $L_{\min}$ | `belowWindowMinMm` | dataset | 3 mm | proposed |
 | $n$ | `incidenceWeightExponent` | dataset | 0 = off (plain mean); candidates 0, 2, 4 | proposed |
+| $\sigma_r$ | `reachSigmaMm` | dataset | width of the reach blur; 0 = off (sharp $B$) | proposed (hyperparameter) |
 
 Config names are proposals; follow the existing `fixedParameters` / `hyperparameters` split in
 `config/optconfig_*.json`. Likely hyperparameters to sweep: `belowGapMm`, `belowWindowMm`, and the
@@ -187,6 +215,9 @@ comparison). `boneEchoThicknessMm` goes under `fixedParameters`, not `hyperparam
   changing $R$ or $S$. The incidence $c$ is taken from the existing facing score
   (`poseEvaluation.segmentFacingScore`), not from `PsiCT.faceNormals`, so the term does not depend
   on P-IMLOP. It is recomputed for every pose, at no extra geometry cost.
+- Reach (O2): blur $B$ with a Gaussian of width $\sigma_r$ and rescale each map by its own maximum
+  (section Reach). The distance-based score is dropped because finding "bone-like" pixels is
+  recognition. $\sigma_r$ is a hyperparameter; its value is still to be chosen by sweep.
 - Only linear probes for now: the beam runs along $+v$, so $\mathbf{e}_y$ is the beam direction
   everywhere. This assumption is shared with $S$ and with the existing facing filter.
 
@@ -198,10 +229,6 @@ hand per image.
 
 - **O1 Tissue level $t$.** Needs a rule that uses no segmentation. Candidate: a percentile of the
   pixels above background. Check on femur and tibia images before deciding.
-- **O2 Reach.** $B$ is sharp, so a predicted line a few mm off the bone gets no hint. Options:
-  (a) blur $B$ and rescale per image, $\hat B_i = (G_\sigma * B_i)/\max(G_\sigma * B_i)$, which keeps
-  reach and restores the 0–1 range lost by plain blurring; (b) distance-based score
-  $\tfrac12 (d/\sigma)^2$ with a cap, in the same unit as the P-IMLOP position term. Compare both.
 - **O3 Uneven bone brightness** (dim stretches between saturated spots). Proposed answer: incidence
   weighting (section above). Still open within it:
   - **O3a Weight versus facing tolerance.** The 30° cut and the weight act on the same score $c$.
@@ -317,3 +344,6 @@ Short record of how the design got here, so later readers see the reasoning, not
   leading to one part of the method (per-image map `R`, `S`, reach; per-pose incidence weight),
   then the final cost, a validation plan (ground-truth-free checks first) and the open points.
   Incidence weighting is now part of the method from the start, not an add-on section.
+- **2026-11-30.** O2 decided: blur and rescale. The distance-based score was dropped because it
+  needs to know which pixels are bone-like, which is recognition, and the term must not depend on
+  segmentation in any form.

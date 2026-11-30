@@ -113,7 +113,7 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
 
 <h1>Bone-likelihood intensity cost: method proposal</h1>
 <div class="meta">
-  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal) · branch <code>feature/newIntensityCostFunction</code><br>
+  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided) · branch <code>feature/newIntensityCostFunction</code><br>
   Status: method described, not implemented and not yet tested on our data.<br>
   Implementation reference: <a href="notes.md"><code>notes.md</code></a> in this folder (keep both in sync).
 </div>
@@ -415,6 +415,7 @@ comparison: \(n = 0\) gives every point weight 1, and \(S = 1\) everywhere reduc
   <tr><td>\(L\)</td><td>Window length: depth range looked at below the gap</td><td>mm</td></tr>
   <tr><td>\(L_{\min}\)</td><td>Shortest usable window near the bottom edge</td><td>mm</td></tr>
   <tr><td>\(R, S, B\)</td><td>Reflection score, nothing-below score, bone-likelihood; one value per pixel</td><td>0 – 1</td></tr>
+  <tr><td>\(\sigma_r\)</td><td>Width of the 2D reach blur applied to \(B\) (section 5.4)</td><td>mm</td></tr>
   <tr><td>\(\hat B\)</td><td>\(B\) after the reach step (section 5.4)</td><td>0 – 1</td></tr>
   <tr><td>\(\mathbf{s}_{im}\), \(M_i\)</td><td>Sample point \(m\) on the predicted bone lines of plane \(i\); number of sample points of plane \(i\)</td><td>mm, –</td></tr>
   <tr><td>\(\mathbf{n}_f\)</td><td>Outward unit normal of mesh face \(f\) at the candidate pose</td><td>–</td></tr>
@@ -789,17 +790,22 @@ not a matrix product). A pixel scores high only when both clues agree:
 <p>
 \(B\) is sharp: it is high only on the bone band. Read directly, the cost gives the optimizer no hint when a predicted line is a few
 millimetres off the bone. Today this is solved by blurring, which is exactly what lowers the peak (section 1.2). The reach step turns
-\(B\) into \(\hat B\), which still pulls from a distance but keeps the full 0 – 1 range. Two options, still to be compared:
+\(B\) into \(\hat B\), which still pulls from a distance but keeps the full 0 – 1 range: blur \(B\) with a Gaussian of width
+\(\sigma_r\) and rescale each blurred map so its maximum is 1 again,
 </p>
-<ul>
-  <li><strong>Blur and rescale.</strong> Blur \(B\) and rescale each blurred map so its maximum is 1 again:
-    \(\hat B_i = (G_\sigma * B_i) / \max(G_\sigma * B_i)\). This keeps the reach and restores the 0 – 1 range lost by plain blurring.</li>
-  <li><strong>Distance-based score.</strong> Score each sample point by how far it is from bone-like pixels, as
-    \(\tfrac{1}{2}(d/\sigma)^2\) with a cap, so that it is in the same unit as the P-IMLOP position term.</li>
-</ul>
-<div class="callout warn">
-  <div class="callout-title">Open (O2)</div>
-  The choice is open. Section 8 proposes to compare both on the shape of the cost around the start pose.
+\[\hat B_i = \frac{G_{\sigma_r} * B_i}{\max\,(G_{\sigma_r} * B_i)}\]
+<p>
+The blur gives the pull from a distance; the rescale undoes the loss of peak height that plain blurring causes. Like \(B\), it depends
+only on the image, so it is computed once per image during input preparation and costs nothing per pose. \(\sigma_r = 0\) leaves
+\(B\) unchanged, which is the "off" setting for comparisons.
+</p>
+<div class="callout">
+  <div class="callout-title">Decided (O2, 2026-11-30): blur and rescale, no distance score</div>
+  Both steps are filters applied the same way to every image; no pixel is labelled bone or not-bone, and the maximum is a per-image
+  statistic like \(b\) and \(p\). The alternative, a capped distance score \(\tfrac{1}{2}(d/\sigma)^2\) from each sample point to the
+  nearest bone-like pixel, was dropped: measuring \(d\) needs a target, and deciding which pixels are bone-like is recognition, a
+  segmentation step, even in a soft form. Its one advantage, the same unit as the P-IMLOP position term, is left to the weighting of
+  the combined model (O4).
 </div>
 
 <!-- ============================================================ -->
@@ -970,7 +976,7 @@ open (O4).
   <tr><td>Gap \(g\)</td><td>dataset</td><td>Just larger than the bone band plus trailing echoes, \(\tau\).</td><td>0.8 – 4 mm</td></tr>
   <tr><td>Window length \(L\)</td><td>dataset</td><td>Long enough to average out speckle; short enough to stop above the reverberation line, which appears about one bone depth further down (≈ 20 mm in the tibia images).</td><td>6.4 mm</td></tr>
   <tr><td>Minimum window \(L_{\min}\)</td><td>dataset</td><td>A few speckle sizes.</td><td>3 mm</td></tr>
-  <tr><td>Reach</td><td>dataset</td><td>Open (O2): blur width of the rescaled map, or width and cap of the distance score (section 5.4).</td><td>–</td></tr>
+  <tr><td>Reach width \(\sigma_r\)</td><td>dataset</td><td>Width of the blur before the rescale (section 5.4). 0 turns reach off. A hyperparameter, chosen by sweep.</td><td>–</td></tr>
   <tr><td>Incidence weight exponent \(n\)</td><td>dataset</td><td>0 turns the weighting off. Candidates 0, 2, 4 (section 6, O3c).</td><td>4</td></tr>
 </table></div>
 <p>
@@ -1014,7 +1020,7 @@ weighting has something to correct, and the slope suggests \(n\) (O3c). If it do
 <h3>8.4 Shape of the cost around the start pose</h3>
 <p>
 Move the pose along each of its six axes around the start pose and plot the current term and the new term. A useful term has a clear
-dip that is wider than a few millimetres (reach) and deeper than the current one. This check compares the two reach options (O2) and
+dip that is wider than a few millimetres (reach) and deeper than the current one. This check helps choose the reach width \(\sigma_r\) and
 the effect of \(n\).
 </p>
 
@@ -1049,7 +1055,6 @@ the same bone.
 <div class="table-wrap"><table>
   <tr><th>ID</th><th>Question</th><th>Options</th><th>Next step</th></tr>
   <tr><td>O1</td><td>Tissue level \(t\)</td><td>A rule without segmentation, e.g. a percentile of the pixels above background</td><td>Try on femur and tibia images (8.2)</td></tr>
-  <tr><td>O2</td><td>Reach (section 5.4)</td><td>Blur and rescale \(B\); or a capped distance score</td><td>Compare on the cost shape (8.4)</td></tr>
   <tr><td>O3a</td><td>Incidence weight versus the 30° facing filter</td><td>Keep the cut and vary \(n\); or loosen the cut and let the weight do the work</td><td>Proposed start: keep the cut, vary only \(n\). Don't sweep both widely, their effects overlap</td></tr>
   <tr><td>O3b</td><td>Planes with only grazing segments</td><td>Full say in the mean over planes (as now); or count such planes less, e.g. by their mean weight</td><td>Proposed start: full say; revisit if such planes show up</td></tr>
   <tr><td>O3c</td><td>Value of \(n\)</td><td>Candidates 0, 2, 4</td><td>Brightness against \(c\) on real images (8.3)</td></tr>
@@ -1108,6 +1113,8 @@ How the design got here, so later readers see the reasoning, not only the result
     cost's own geometry step, not from P-IMLOP; the incidence is already computed for every pose; only linear probes for now.</li>
   <li><strong>2026-11-13.</strong> Document restructured as a method proposal: the three observations of section 3 now lead to the three
     parts of the method, and incidence weighting is one of them rather than an add-on.</li>
+  <li><strong>2026-11-30.</strong> Reach (O2) decided: blur and rescale. The distance-based score was dropped because finding
+    bone-like pixels is recognition, and the term must not depend on segmentation in any form.</li>
 </ul>
 
 </main>
