@@ -1,6 +1,4 @@
-function [segmentationFigure, segmentationResults] = ...
-        launchBoneSegmentationTools( ...
-        ultrasoundSequence, outputDirectory, sourceUltrasoundFile)
+function [segmentationFigure, segmentationResults] = launchBoneSegmentationTools(ultrasoundSequence, outputDirectory, sourceUltrasoundFile)
 %LAUNCHBONESEGMENTATIONTOOLS Open the ultrasound segmentation mock-up.
 % This function builds an interactive tool for reviewing an ultrasound
 % sequence, tuning a simple three-stage image-processing pipeline, optionally
@@ -28,15 +26,20 @@ function [segmentationFigure, segmentationResults] = ...
 %                        Each group retains name, bone, path, and grouped result
 %                        data. Closing before export returns an empty struct.
 %                        With one output, the UI stays non-blocking.
+%
+% Code layout (read top to bottom):
+%   1. Validate the input and build flat internal state arrays.
+%   2. Build one table of metadata per source-directory group.
+%   3. Create the three-column UI: tables | image | processing controls.
+%   4. Show the first image, then (optionally) wait for export or close.
+%   5. Nested callbacks: they share the variables above, which is how the
+%      UI remembers its state between button presses.
+%   6. Local helper functions at the end of the file (no shared state).
 
 % Preserve the existing non-blocking API unless the caller explicitly requests
 % final results as a second output.
 shouldWaitForSegmentationResults = nargout >= 2;
-segmentationResults = struct( ...
-    'name', {}, ...
-    'bone', {}, ...
-    'path', {}, ...
-    'data', {});
+segmentationResults = struct('name', {}, 'bone', {}, 'path', {}, 'data', {});
 
 %% VALIDATE AND PREPARE THE INPUT DATA
 
@@ -49,29 +52,28 @@ validateBoneSegmentationInputs(ultrasoundSequence, outputDirectory);
 % Keep all processing arrays flat internally so the established segmentation
 % pipeline can be reused. These mappings preserve the public group and local
 % identity and make repeated sourceIndex values in different groups safe.
-numberOfGroups = numel(ultrasoundSequence);
-numberOfImagesByGroup = arrayfun( ...
-    @(sequenceGroup) numel(sequenceGroup.data), ultrasoundSequence);
-numberOfImages = sum(numberOfImagesByGroup);
-stateIndicesByGroup = cell(1, numberOfGroups);
-groupIndexByState = zeros(1, numberOfImages);
-localIndexByState = zeros(1, numberOfImages);
+%   stateIndicesByGroup{g} : flat indices of the images in group g
+%   groupIndexByState(i)   : group that flat image i belongs to
+%   localIndexByState(i)   : position of flat image i inside its group
+numberOfGroups        = numel(ultrasoundSequence);
+numberOfImagesByGroup = arrayfun(@(sequenceGroup) numel(sequenceGroup.data), ultrasoundSequence);
+numberOfImages        = sum(numberOfImagesByGroup);
+stateIndicesByGroup   = cell(1, numberOfGroups);
+groupIndexByState     = zeros(1, numberOfImages);
+localIndexByState     = zeros(1, numberOfImages);
 
 % Preallocate from the first real record because validation guarantees at
 % least one image across all source groups.
 firstNonemptyGroupIndex = find(numberOfImagesByGroup > 0, 1);
-firstUltrasoundRecord = ...
-    ultrasoundSequence(firstNonemptyGroupIndex).data(1);
-flatRecordTemplate = struct( ...
-    'sourceIndex', firstUltrasoundRecord.sourceIndex, ...
-    'plane', firstUltrasoundRecord.plane);
-flatUltrasoundSequence = repmat( ...
-    flatRecordTemplate, 1, numberOfImages);
+firstUltrasoundRecord   = ultrasoundSequence(firstNonemptyGroupIndex).data(1);
+flatRecordTemplate      = struct('sourceIndex', firstUltrasoundRecord.sourceIndex, 'plane', firstUltrasoundRecord.plane);
+flatUltrasoundSequence  = repmat(flatRecordTemplate, 1, numberOfImages);
+
+% Walk through the groups and give each image the next free flat index.
 nextStateIndex = 1;
 for groupIndex = 1:numberOfGroups
     currentGroupImageCount = numberOfImagesByGroup(groupIndex);
-    currentStateIndices = ...
-        nextStateIndex:(nextStateIndex + currentGroupImageCount - 1);
+    currentStateIndices    = nextStateIndex:(nextStateIndex + currentGroupImageCount - 1);
     stateIndicesByGroup{groupIndex} = currentStateIndices;
     if currentGroupImageCount == 0
         continue;
@@ -80,14 +82,11 @@ for groupIndex = 1:numberOfGroups
     % Copy only the grouped public-contract fields. Input records may carry
     % unrelated extra fields, and those should not make otherwise valid groups
     % structurally incompatible with the internal flat processing array.
-    currentGroupData = reshape( ...
-        ultrasoundSequence(groupIndex).data, 1, []);
+    currentGroupData = reshape(ultrasoundSequence(groupIndex).data, 1, []);
     for localImageIndex = 1:currentGroupImageCount
         currentStateIndex = currentStateIndices(localImageIndex);
-        flatUltrasoundSequence(currentStateIndex).sourceIndex = ...
-            currentGroupData(localImageIndex).sourceIndex;
-        flatUltrasoundSequence(currentStateIndex).plane = ...
-            currentGroupData(localImageIndex).plane;
+        flatUltrasoundSequence(currentStateIndex).sourceIndex = currentGroupData(localImageIndex).sourceIndex;
+        flatUltrasoundSequence(currentStateIndex).plane       = currentGroupData(localImageIndex).plane;
     end
     groupIndexByState(currentStateIndices) = groupIndex;
     localIndexByState(currentStateIndices) = 1:currentGroupImageCount;
@@ -96,54 +95,52 @@ end
 
 % Build the parameter defaults from the first image. Only the threshold is
 % data-dependent; all other controls use neutral processing values.
-defaultParameters = createDefaultProcessingParameters( ...
-    flatUltrasoundSequence(1).plane.image);
+defaultParameters       = createDefaultProcessingParameters(flatUltrasoundSequence(1).plane.image);
 lastCommittedParameters = defaultParameters;
-currentParameters = defaultParameters;
+currentParameters       = defaultParameters;
 
 % Store committed results separately from the live preview. This prevents a
 % slider movement from silently replacing a result until navigation or export.
-committedParameters = repmat(defaultParameters, 1, numberOfImages);
-committedMasks = cell(1, numberOfImages);
-committedCoordinates = cell(1, numberOfImages);
-committedSegmentationAreaMasks = cell(1, numberOfImages);
+committedParameters                 = repmat(defaultParameters, 1, numberOfImages);
+committedMasks                      = cell(1, numberOfImages);
+committedCoordinates                = cell(1, numberOfImages);
+committedSegmentationAreaMasks      = cell(1, numberOfImages);
 committedUsesCustomSegmentationArea = false(1, numberOfImages);
-isImageProcessed = false(1, numberOfImages);
-pointCounts = zeros(numberOfImages, 1);
-statusValues = repmat("Unprocessed", numberOfImages, 1);
-areaStatusValues = repmat("Full", numberOfImages, 1);
+isImageProcessed                    = false(1, numberOfImages);
+pointCounts                         = zeros(numberOfImages, 1);
+statusValues                        = repmat("Unprocessed", numberOfImages, 1);
+areaStatusValues                    = repmat("Full", numberOfImages, 1);
 
 % Keep quality as an ordered category so sorting places rows that need work
 % before good results. Unprocessed previews use the neutral None label.
-blobQualityCategoryNames = { ...
-    'None', 'No blobs', 'Bad', 'Fair', 'Good'};
-blobQualityValues = categorical( ...
-    repmat({'None'}, numberOfImages, 1), ...
-    blobQualityCategoryNames, ...
-    'Ordinal', true);
+blobQualityCategoryNames = {'None', 'No blobs', 'Bad', 'Fair', 'Good'};
+blobQualityValues = categorical(repmat({'None'}, numberOfImages, 1), blobQualityCategoryNames, 'Ordinal', true);
 
 % Start with the first image in the first nonempty source group. Empty groups
 % remain visible as tabs but cannot supply the initial processing parameters.
 currentImageIndex = 1;
-activeGroupIndex = groupIndexByState(currentImageIndex);
-hasActiveImage = true;
+activeGroupIndex  = groupIndexByState(currentImageIndex);
+hasActiveImage    = true;
 lastSelectedLocalIndexByGroup = zeros(1, numberOfGroups);
-lastSelectedLocalIndexByGroup(activeGroupIndex) = ...
-    localIndexByState(currentImageIndex);
-currentPreviewImage = uint8([]);
-currentPreviewMask = false(0, 0);
-currentPreviewCoordinates = zeros(0, 2);
-currentSegmentationAreaMask = true(size( ...
-    flatUltrasoundSequence(1).plane.image.'));
+lastSelectedLocalIndexByGroup(activeGroupIndex) = localIndexByState(currentImageIndex);
+
+% Live preview of the image currently on screen (not yet committed).
+currentPreviewImage               = uint8([]);
+currentPreviewMask                = false(0, 0);
+currentPreviewCoordinates         = zeros(0, 2);
+currentSegmentationAreaMask       = true(size(flatUltrasoundSequence(1).plane.image.'));
 currentUsesCustomSegmentationArea = false;
 
 % Track user work separately from successful exports so close warnings are
 % shown only when there is something that could be lost.
-currentImageHasUserEdits = false;
+currentImageHasUserEdits      = false;
 hasUnexportedCommittedChanges = false;
+
+% Guard flags: while one of these is true, other callbacks return early so
+% two operations can never change the shared state at the same time.
 isSynchronizingTableSelection = false;
-isDrawingSegmentationArea = false;
-isApplyingParameters = false;
+isDrawingSegmentationArea     = false;
+isApplyingParameters          = false;
 
 %% BUILD THE GROUPED TABLE DATA
 
@@ -152,31 +149,31 @@ isApplyingParameters = false;
 tableDataByGroup = cell(1, numberOfGroups);
 for groupIndex = 1:numberOfGroups
     currentStateIndices = stateIndicesByGroup{groupIndex};
-    currentImageCount = numel(currentStateIndices);
-    sequencePositions = (1:currentImageCount).';
-    sourceIndices = zeros(currentImageCount, 1);
-    boneCodes = strings(currentImageCount, 1);
-    snapshotGroups = strings(currentImageCount, 1);
+    currentImageCount   = numel(currentStateIndices);
+    sequencePositions   = (1:currentImageCount).';
+    sourceIndices       = zeros(currentImageCount, 1);
+    boneCodes           = strings(currentImageCount, 1);
+    snapshotGroups      = strings(currentImageCount, 1);
 
     for localImageIndex = 1:currentImageCount
         currentRecord = ultrasoundSequence(groupIndex).data(localImageIndex);
-        currentPlane = currentRecord.plane;
-        sourceIndices(localImageIndex) = double(currentRecord.sourceIndex);
-        boneCodes(localImageIndex) = string(currentPlane.bone);
+        currentPlane  = currentRecord.plane;
+        sourceIndices(localImageIndex)  = double(currentRecord.sourceIndex);
+        boneCodes(localImageIndex)      = string(currentPlane.bone);
         snapshotGroups(localImageIndex) = string(currentPlane.snapshotName);
     end
 
     % SequencePosition is local to the group and remains stable after sorting.
+    % Line 1 holds the metadata columns, line 2 the processing-state columns.
     tableDataByGroup{groupIndex} = table( ...
         sequencePositions, sourceIndices, boneCodes, snapshotGroups, ...
-        statusValues(currentStateIndices), blobQualityValues(currentStateIndices), ...
-        areaStatusValues(currentStateIndices), pointCounts(currentStateIndices), ...
-        'VariableNames', { ...
-            'SequencePosition', 'SourceIndex', 'Bone', 'SnapshotGroup', ...
-            'Status', 'BlobQuality', 'Area', 'PointCount'});
+        statusValues(currentStateIndices), blobQualityValues(currentStateIndices), areaStatusValues(currentStateIndices), pointCounts(currentStateIndices), ...
+        'VariableNames', {'SequencePosition', 'SourceIndex', 'Bone', 'SnapshotGroup', 'Status', 'BlobQuality', 'Area', 'PointCount'});
 end
 
 %% CREATE THE THREE-COLUMN USER INTERFACE
+% UI constructors below follow one pattern: the parent (and fixed type
+% arguments) on the first line, then one 'Name', value pair per line.
 
 % Use a wide figure so the sequence table, image, and staged controls can be
 % inspected at the same time on a normal desktop display.
@@ -199,26 +196,22 @@ mainGrid = uigridlayout(segmentationFigure, [1, 3], ...
 tablePanel = uipanel(mainGrid, ...
     'Title', 'Ultrasound Sequence by Source Directory', ...
     'Tag', 'bone_segmentation_table_panel');
-tablePanel.Layout.Row = 1;
+tablePanel.Layout.Row    = 1;
 tablePanel.Layout.Column = 1;
-tableGrid = uigridlayout(tablePanel, [1, 1], ...
-    'Padding', [5, 5, 5, 5]);
+tableGrid = uigridlayout(tablePanel, [1, 1], 'Padding', [5, 5, 5, 5]);
 
 % Create one independently sortable table tab for every source directory.
 % Group indices stored on tabs and tables give callbacks the first part of the
 % composite image identity without relying on visible titles.
-sequenceTabGroup = uitabgroup(tableGrid, ...
-    'Tag', 'bone_segmentation_sequence_tab_group');
-sequenceTabs = gobjects(1, numberOfGroups);
-sequenceTables = gobjects(1, numberOfGroups);
+sequenceTabGroup = uitabgroup(tableGrid, 'Tag', 'bone_segmentation_sequence_tab_group');
+sequenceTabs     = gobjects(1, numberOfGroups);
+sequenceTables   = gobjects(1, numberOfGroups);
 
 % Reuse one style object per quality level so every table presents the same
 % soft colors and marker meanings without loading external icon files.
 blobQualityStyles = createBlobQualityStyles();
-blobQualityTooltip = sprintf([ ...
-    'Blob quality uses 8-connected regions in the final segmentation mask.\n' ...
-    'Good: 1 | Fair: 2-5 | Bad: more than 5 | ' ...
-    'No blobs: 0 | None: unprocessed']);
+blobQualityTooltip = sprintf(['Blob quality uses 8-connected regions in the final segmentation mask.\n' ...
+                              'Good: 1 | Fair: 2-5 | Bad: more than 5 | No blobs: 0 | None: unprocessed']);
 for groupIndex = 1:numberOfGroups
     sequenceTabs(groupIndex) = uitab(sequenceTabGroup, ...
         'Title', char(string(ultrasoundSequence(groupIndex).name)), ...
@@ -226,14 +219,11 @@ for groupIndex = 1:numberOfGroups
     sequenceTabs(groupIndex).UserData = groupIndex;
 
     % A one-cell grid makes each table fill its tab when the figure resizes.
-    currentTabGrid = uigridlayout(sequenceTabs(groupIndex), [1, 1], ...
-        'Padding', [0, 0, 0, 0]);
+    currentTabGrid = uigridlayout(sequenceTabs(groupIndex), [1, 1], 'Padding', [0, 0, 0, 0]);
     currentTableData = tableDataByGroup{groupIndex};
     sequenceTables(groupIndex) = uitable(currentTabGrid, ...
         'Data', currentTableData, ...
-        'ColumnName', { ...
-            'Position', 'Source', 'Bone', 'Snapshot group', ...
-            'Status', 'Blob quality', 'Area', 'Points'}, ...
+        'ColumnName', {'Position', 'Source', 'Bone', 'Snapshot group', 'Status', 'Blob quality', 'Area', 'Points'}, ...
         'ColumnWidth', {65, 60, 45, 110, 80, 115, 65, 55}, ...
         'ColumnEditable', false(1, width(currentTableData)), ...
         'ColumnSortable', true(1, width(currentTableData)), ...
@@ -244,8 +234,7 @@ for groupIndex = 1:numberOfGroups
     sequenceTables(groupIndex).UserData = groupIndex;
 
     % Apply the initial gray badges, including the valid empty-table case.
-    applyBlobQualityTableStyles( ...
-        sequenceTables(groupIndex), blobQualityStyles);
+    applyBlobQualityTableStyles(sequenceTables(groupIndex), blobQualityStyles);
 
     % Empty groups keep a visible tab and table, but the table itself has no
     % meaningful selection until the user returns to a populated group.
@@ -259,12 +248,10 @@ end
 imagePanel = uipanel(mainGrid, ...
     'Title', 'Ultrasound Image', ...
     'Tag', 'bone_segmentation_image_panel');
-imagePanel.Layout.Row = 1;
+imagePanel.Layout.Row    = 1;
 imagePanel.Layout.Column = 2;
-imageGrid = uigridlayout(imagePanel, [1, 1], ...
-    'Padding', [5, 5, 5, 5]);
-imageAxes = uiaxes(imageGrid, ...
-    'Tag', 'bone_segmentation_image_axes');
+imageGrid = uigridlayout(imagePanel, [1, 1], 'Padding', [5, 5, 5, 5]);
+imageAxes = uiaxes(imageGrid, 'Tag', 'bone_segmentation_image_axes');
 xlabel(imageAxes, 'Width (mm)');
 ylabel(imageAxes, 'Height (mm)');
 box(imageAxes, 'on');
@@ -279,15 +266,18 @@ parametersGrid = uigridlayout(mainGrid, [4, 1], ...
     'RowHeight', {190, 220, '1x', 'fit'}, ...
     'Padding', [0, 0, 0, 0], ...
     'RowSpacing', 6);
-parametersGrid.Layout.Row = 1;
+parametersGrid.Layout.Row    = 1;
 parametersGrid.Layout.Column = 3;
 
 %% CREATE THE PREPROCESSING CONTROLS
+% Every parameter has a label, a numeric field, and a slider. Both the field
+% and the slider call the same update function, which keeps them in sync.
+% Sliders also update while dragging (ValueChangingFcn) for a live preview.
 
 preprocessingPanel = uipanel(parametersGrid, ...
     'Title', 'Preprocessing', ...
     'Tag', 'bone_segmentation_preprocessing_panel');
-preprocessingPanel.Layout.Row = 1;
+preprocessingPanel.Layout.Row    = 1;
 preprocessingPanel.Layout.Column = 1;
 preprocessingGrid = uigridlayout(preprocessingPanel, [4, 3], ...
     'RowHeight', {24, 42, 24, 42}, ...
@@ -298,53 +288,47 @@ preprocessingGrid = uigridlayout(preprocessingPanel, [4, 3], ...
 brightnessLabel = uilabel(preprocessingGrid, ...
     'Text', 'Brightness', ...
     'Tooltip', 'Add an intensity offset before thresholding.');
-brightnessLabel.Layout.Row = 1;
+brightnessLabel.Layout.Row    = 1;
 brightnessLabel.Layout.Column = [1, 2];
 brightnessField = uieditfield(preprocessingGrid, 'numeric', ...
     'Limits', [-100, 100], ...
     'Value', currentParameters.brightness, ...
     'ValueDisplayFormat', '%.0f', ...
-    'ValueChangedFcn', @(source, ~) updateContinuousParameter( ...
-        'brightness', source.Value), ...
+    'ValueChangedFcn', @(source, ~) updateContinuousParameter('brightness', source.Value), ...
     'Tag', 'bone_segmentation_brightness_field');
-brightnessField.Layout.Row = 1;
+brightnessField.Layout.Row    = 1;
 brightnessField.Layout.Column = 3;
 brightnessSlider = uislider(preprocessingGrid, ...
     'Limits', [-100, 100], ...
     'Value', currentParameters.brightness, ...
     'MajorTicks', [-100, -50, 0, 50, 100], ...
-    'ValueChangingFcn', @(~, eventData) updateContinuousParameter( ...
-        'brightness', eventData.Value), ...
-    'ValueChangedFcn', @(source, ~) updateContinuousParameter( ...
-        'brightness', source.Value), ...
+    'ValueChangingFcn', @(~, eventData) updateContinuousParameter('brightness', eventData.Value), ...
+    'ValueChangedFcn', @(source, ~) updateContinuousParameter('brightness', source.Value), ...
     'Tag', 'bone_segmentation_brightness_slider');
-brightnessSlider.Layout.Row = 2;
+brightnessSlider.Layout.Row    = 2;
 brightnessSlider.Layout.Column = [1, 3];
 
 contrastLabel = uilabel(preprocessingGrid, ...
     'Text', 'Contrast', ...
     'Tooltip', 'Scale intensities around mid-gray before thresholding.');
-contrastLabel.Layout.Row = 3;
+contrastLabel.Layout.Row    = 3;
 contrastLabel.Layout.Column = [1, 2];
 contrastField = uieditfield(preprocessingGrid, 'numeric', ...
     'Limits', [0.25, 3.00], ...
     'Value', currentParameters.contrast, ...
     'ValueDisplayFormat', '%.2f', ...
-    'ValueChangedFcn', @(source, ~) updateContinuousParameter( ...
-        'contrast', source.Value), ...
+    'ValueChangedFcn', @(source, ~) updateContinuousParameter('contrast', source.Value), ...
     'Tag', 'bone_segmentation_contrast_field');
-contrastField.Layout.Row = 3;
+contrastField.Layout.Row    = 3;
 contrastField.Layout.Column = 3;
 contrastSlider = uislider(preprocessingGrid, ...
     'Limits', [0.25, 3.00], ...
     'Value', currentParameters.contrast, ...
     'MajorTicks', [0.25, 1.00, 2.00, 3.00], ...
-    'ValueChangingFcn', @(~, eventData) updateContinuousParameter( ...
-        'contrast', eventData.Value), ...
-    'ValueChangedFcn', @(source, ~) updateContinuousParameter( ...
-        'contrast', source.Value), ...
+    'ValueChangingFcn', @(~, eventData) updateContinuousParameter('contrast', eventData.Value), ...
+    'ValueChangedFcn', @(source, ~) updateContinuousParameter('contrast', source.Value), ...
     'Tag', 'bone_segmentation_contrast_slider');
-contrastSlider.Layout.Row = 4;
+contrastSlider.Layout.Row    = 4;
 contrastSlider.Layout.Column = [1, 3];
 
 %% CREATE THE SEGMENTATION CONTROLS
@@ -352,7 +336,7 @@ contrastSlider.Layout.Column = [1, 3];
 segmentationPanel = uipanel(parametersGrid, ...
     'Title', 'Segmentation', ...
     'Tag', 'bone_segmentation_threshold_panel');
-segmentationPanel.Layout.Row = 2;
+segmentationPanel.Layout.Row    = 2;
 segmentationPanel.Layout.Column = 1;
 segmentationGrid = uigridlayout(segmentationPanel, [5, 3], ...
     'RowHeight', {24, 42, 30, 24, 30}, ...
@@ -363,33 +347,30 @@ segmentationGrid = uigridlayout(segmentationPanel, [5, 3], ...
 thresholdLabel = uilabel(segmentationGrid, ...
     'Text', 'Threshold', ...
     'Tooltip', 'Keep preprocessed pixels at or above this value.');
-thresholdLabel.Layout.Row = 1;
+thresholdLabel.Layout.Row    = 1;
 thresholdLabel.Layout.Column = [1, 2];
 thresholdField = uieditfield(segmentationGrid, 'numeric', ...
     'Limits', [0, 255], ...
     'Value', currentParameters.threshold, ...
     'ValueDisplayFormat', '%.0f', ...
-    'ValueChangedFcn', @(source, ~) updateContinuousParameter( ...
-        'threshold', source.Value), ...
+    'ValueChangedFcn', @(source, ~) updateContinuousParameter('threshold', source.Value), ...
     'Tag', 'bone_segmentation_threshold_field');
-thresholdField.Layout.Row = 1;
+thresholdField.Layout.Row    = 1;
 thresholdField.Layout.Column = 3;
 thresholdSlider = uislider(segmentationGrid, ...
     'Limits', [0, 255], ...
     'Value', currentParameters.threshold, ...
     'MajorTicks', [0, 64, 128, 192, 255], ...
-    'ValueChangingFcn', @(~, eventData) updateContinuousParameter( ...
-        'threshold', eventData.Value), ...
-    'ValueChangedFcn', @(source, ~) updateContinuousParameter( ...
-        'threshold', source.Value), ...
+    'ValueChangingFcn', @(~, eventData) updateContinuousParameter('threshold', eventData.Value), ...
+    'ValueChangedFcn', @(source, ~) updateContinuousParameter('threshold', source.Value), ...
     'Tag', 'bone_segmentation_threshold_slider');
-thresholdSlider.Layout.Row = 2;
+thresholdSlider.Layout.Row    = 2;
 thresholdSlider.Layout.Column = [1, 3];
 autoThresholdButton = uibutton(segmentationGrid, 'push', ...
     'Text', 'Auto threshold (Otsu)', ...
     'ButtonPushedFcn', @handleAutoThreshold, ...
     'Tag', 'bone_segmentation_auto_threshold_button');
-autoThresholdButton.Layout.Row = 3;
+autoThresholdButton.Layout.Row    = 3;
 autoThresholdButton.Layout.Column = [1, 3];
 
 % Keep spatial filtering controls inside the segmentation stage while the
@@ -399,7 +380,7 @@ areaStatusLabel = uilabel(segmentationGrid, ...
     'FontWeight', 'bold', ...
     'VerticalAlignment', 'center', ...
     'Tag', 'bone_segmentation_area_status_label');
-areaStatusLabel.Layout.Row = 4;
+areaStatusLabel.Layout.Row    = 4;
 areaStatusLabel.Layout.Column = [1, 3];
 
 areaButtonsGrid = uigridlayout(segmentationGrid, [1, 2], ...
@@ -407,7 +388,7 @@ areaButtonsGrid = uigridlayout(segmentationGrid, [1, 2], ...
     'ColumnWidth', {'1x', '1x'}, ...
     'Padding', [0, 0, 0, 0], ...
     'ColumnSpacing', 6);
-areaButtonsGrid.Layout.Row = 5;
+areaButtonsGrid.Layout.Row    = 5;
 areaButtonsGrid.Layout.Column = [1, 3];
 
 drawAreaButton = uibutton(areaButtonsGrid, 'push', ...
@@ -415,7 +396,7 @@ drawAreaButton = uibutton(areaButtonsGrid, 'push', ...
     'Tooltip', 'Draw or replace the segmentation area (D).', ...
     'ButtonPushedFcn', @handleDrawSegmentationArea, ...
     'Tag', 'bone_segmentation_draw_area_button');
-drawAreaButton.Layout.Row = 1;
+drawAreaButton.Layout.Row    = 1;
 drawAreaButton.Layout.Column = 1;
 
 useFullImageButton = uibutton(areaButtonsGrid, 'push', ...
@@ -423,7 +404,7 @@ useFullImageButton = uibutton(areaButtonsGrid, 'push', ...
     'Enable', 'off', ...
     'ButtonPushedFcn', @handleUseFullImage, ...
     'Tag', 'bone_segmentation_use_full_image_button');
-useFullImageButton.Layout.Row = 1;
+useFullImageButton.Layout.Row    = 1;
 useFullImageButton.Layout.Column = 2;
 
 %% CREATE THE POST-PROCESSING CONTROLS
@@ -431,7 +412,7 @@ useFullImageButton.Layout.Column = 2;
 postprocessingPanel = uipanel(parametersGrid, ...
     'Title', 'Post-processing', ...
     'Tag', 'bone_segmentation_postprocessing_panel');
-postprocessingPanel.Layout.Row = 3;
+postprocessingPanel.Layout.Row    = 3;
 postprocessingPanel.Layout.Column = 1;
 postprocessingGrid = uigridlayout(postprocessingPanel, [6, 3], ...
     'RowHeight', {24, '1x', 24, '1x', 24, '1x'}, ...
@@ -446,79 +427,70 @@ minimumRegionAreaSliderMaximum = 1000;
 openingRadiusLabel = uilabel(postprocessingGrid, ...
     'Text', 'Opening radius (px)', ...
     'Tooltip', 'Remove small protrusions and isolated foreground details.');
-openingRadiusLabel.Layout.Row = 1;
+openingRadiusLabel.Layout.Row    = 1;
 openingRadiusLabel.Layout.Column = [1, 2];
 openingRadiusField = uieditfield(postprocessingGrid, 'numeric', ...
     'Limits', [0, 10], ...
     'Value', currentParameters.openingRadius, ...
     'ValueDisplayFormat', '%.0f', ...
-    'ValueChangedFcn', @(source, ~) updateDiscreteParameter( ...
-        'openingRadius', source.Value), ...
+    'ValueChangedFcn', @(source, ~) updateDiscreteParameter('openingRadius', source.Value), ...
     'Tag', 'bone_segmentation_opening_radius_field');
-openingRadiusField.Layout.Row = 1;
+openingRadiusField.Layout.Row    = 1;
 openingRadiusField.Layout.Column = 3;
 openingRadiusSlider = uislider(postprocessingGrid, ...
     'Limits', [0, 10], ...
     'Value', currentParameters.openingRadius, ...
     'MajorTicks', [0, 5, 10], ...
-    'ValueChangingFcn', @(~, eventData) updateDiscreteParameter( ...
-        'openingRadius', eventData.Value), ...
-    'ValueChangedFcn', @(source, ~) updateDiscreteParameter( ...
-        'openingRadius', source.Value), ...
+    'ValueChangingFcn', @(~, eventData) updateDiscreteParameter('openingRadius', eventData.Value), ...
+    'ValueChangedFcn', @(source, ~) updateDiscreteParameter('openingRadius', source.Value), ...
     'Tag', 'bone_segmentation_opening_radius_slider');
-openingRadiusSlider.Layout.Row = 2;
+openingRadiusSlider.Layout.Row    = 2;
 openingRadiusSlider.Layout.Column = [1, 3];
 
 closingRadiusLabel = uilabel(postprocessingGrid, ...
     'Text', 'Closing radius (px)', ...
     'Tooltip', 'Join nearby foreground details and close narrow gaps.');
-closingRadiusLabel.Layout.Row = 3;
+closingRadiusLabel.Layout.Row    = 3;
 closingRadiusLabel.Layout.Column = [1, 2];
 closingRadiusField = uieditfield(postprocessingGrid, 'numeric', ...
     'Limits', [0, 10], ...
     'Value', currentParameters.closingRadius, ...
     'ValueDisplayFormat', '%.0f', ...
-    'ValueChangedFcn', @(source, ~) updateDiscreteParameter( ...
-        'closingRadius', source.Value), ...
+    'ValueChangedFcn', @(source, ~) updateDiscreteParameter('closingRadius', source.Value), ...
     'Tag', 'bone_segmentation_closing_radius_field');
-closingRadiusField.Layout.Row = 3;
+closingRadiusField.Layout.Row    = 3;
 closingRadiusField.Layout.Column = 3;
 closingRadiusSlider = uislider(postprocessingGrid, ...
     'Limits', [0, 10], ...
     'Value', currentParameters.closingRadius, ...
     'MajorTicks', [0, 5, 10], ...
-    'ValueChangingFcn', @(~, eventData) updateDiscreteParameter( ...
-        'closingRadius', eventData.Value), ...
-    'ValueChangedFcn', @(source, ~) updateDiscreteParameter( ...
-        'closingRadius', source.Value), ...
+    'ValueChangingFcn', @(~, eventData) updateDiscreteParameter('closingRadius', eventData.Value), ...
+    'ValueChangedFcn', @(source, ~) updateDiscreteParameter('closingRadius', source.Value), ...
     'Tag', 'bone_segmentation_closing_radius_slider');
-closingRadiusSlider.Layout.Row = 4;
+closingRadiusSlider.Layout.Row    = 4;
 closingRadiusSlider.Layout.Column = [1, 3];
 
 minimumAreaLabel = uilabel(postprocessingGrid, ...
     'Text', 'Minimum region area (px)', ...
     'Tooltip', 'Remove connected foreground regions smaller than this area.');
-minimumAreaLabel.Layout.Row = 5;
+minimumAreaLabel.Layout.Row    = 5;
 minimumAreaLabel.Layout.Column = [1, 2];
 minimumAreaField = uieditfield(postprocessingGrid, 'numeric', ...
     'Limits', [0, minimumRegionAreaSliderMaximum], ...
     'Value', currentParameters.minimumRegionArea, ...
     'ValueDisplayFormat', '%.0f', ...
-    'ValueChangedFcn', @(source, ~) updateDiscreteParameter( ...
-        'minimumRegionArea', source.Value), ...
+    'ValueChangedFcn', @(source, ~) updateDiscreteParameter('minimumRegionArea', source.Value), ...
     'Tag', 'bone_segmentation_minimum_area_field');
-minimumAreaField.Layout.Row = 5;
+minimumAreaField.Layout.Row    = 5;
 minimumAreaField.Layout.Column = 3;
 minimumAreaSlider = uislider(postprocessingGrid, ...
     'Limits', [0, minimumRegionAreaSliderMaximum], ...
     'Value', currentParameters.minimumRegionArea, ...
     'MajorTicks', [0, 1000, 2000, 3000, 4000, 5000], ...
-    'ValueChangingFcn', @(~, eventData) updateDiscreteParameter( ...
-        'minimumRegionArea', eventData.Value), ...
-    'ValueChangedFcn', @(source, ~) updateDiscreteParameter( ...
-        'minimumRegionArea', source.Value), ...
+    'ValueChangingFcn', @(~, eventData) updateDiscreteParameter('minimumRegionArea', eventData.Value), ...
+    'ValueChangedFcn', @(source, ~) updateDiscreteParameter('minimumRegionArea', source.Value), ...
     'Tag', 'bone_segmentation_minimum_area_slider');
-minimumAreaSlider.Layout.Row = 6;
+minimumAreaSlider.Layout.Row    = 6;
 minimumAreaSlider.Layout.Column = [1, 3];
 
 %% CREATE THE NAVIGATION AND EXPORT CONTROLS
@@ -526,14 +498,12 @@ minimumAreaSlider.Layout.Column = [1, 3];
 workflowPanel = uipanel(parametersGrid, ...
     'Title', 'Navigation and Export', ...
     'Tag', 'bone_segmentation_workflow_panel');
-workflowPanel.Layout.Row = 4;
+workflowPanel.Layout.Row    = 4;
 workflowPanel.Layout.Column = 1;
 
 % Keep the four stage panels together so callbacks can disable or enable the
 % complete right column without relying on the removed outer panel.
-parameterStagePanels = [ ...
-    preprocessingPanel, segmentationPanel, ...
-    postprocessingPanel, workflowPanel];
+parameterStagePanels = [preprocessingPanel, segmentationPanel, postprocessingPanel, workflowPanel];
 
 workflowGrid = uigridlayout(workflowPanel, [4, 2], ...
     'RowHeight', {22, 30, 32, 38}, ...
@@ -547,7 +517,7 @@ workflowStatusLabel = uilabel(workflowGrid, ...
     'HorizontalAlignment', 'center', ...
     'FontWeight', 'bold', ...
     'Tag', 'bone_segmentation_workflow_status_label');
-workflowStatusLabel.Layout.Row = 1;
+workflowStatusLabel.Layout.Row    = 1;
 workflowStatusLabel.Layout.Column = [1, 2];
 
 % Keep the three parameter actions together in one evenly spaced row without
@@ -556,14 +526,14 @@ parameterActionGrid = uigridlayout(workflowGrid, [1, 3], ...
     'ColumnWidth', {'1x', '1x', '1x'}, ...
     'Padding', [0, 0, 0, 0], ...
     'ColumnSpacing', 6);
-parameterActionGrid.Layout.Row = 2;
+parameterActionGrid.Layout.Row    = 2;
 parameterActionGrid.Layout.Column = [1, 2];
 
 resetButton = uibutton(parameterActionGrid, 'push', ...
     'Text', 'Reset', ...
     'ButtonPushedFcn', @handleResetCurrent, ...
     'Tag', 'bone_segmentation_reset_button');
-resetButton.Layout.Row = 1;
+resetButton.Layout.Row    = 1;
 resetButton.Layout.Column = 1;
 
 applyParametersToTabButton = uibutton(parameterActionGrid, 'push', ...
@@ -571,7 +541,7 @@ applyParametersToTabButton = uibutton(parameterActionGrid, 'push', ...
     'Tooltip', 'Reprocess every image in the active source-directory tab.', ...
     'ButtonPushedFcn', @handleApplyParametersToTab, ...
     'Tag', 'bone_segmentation_apply_parameters_tab_button');
-applyParametersToTabButton.Layout.Row = 1;
+applyParametersToTabButton.Layout.Row    = 1;
 applyParametersToTabButton.Layout.Column = 2;
 
 applyParametersToAllButton = uibutton(parameterActionGrid, 'push', ...
@@ -579,7 +549,7 @@ applyParametersToAllButton = uibutton(parameterActionGrid, 'push', ...
     'Tooltip', 'Reprocess every image using the current parameter values.', ...
     'ButtonPushedFcn', @handleApplyParametersToAll, ...
     'Tag', 'bone_segmentation_apply_parameters_all_button');
-applyParametersToAllButton.Layout.Row = 1;
+applyParametersToAllButton.Layout.Row    = 1;
 applyParametersToAllButton.Layout.Column = 3;
 
 previousButton = uibutton(workflowGrid, 'push', ...
@@ -587,14 +557,14 @@ previousButton = uibutton(workflowGrid, 'push', ...
     'Tooltip', 'Show the previous image (A).', ...
     'ButtonPushedFcn', @handlePreviousImage, ...
     'Tag', 'bone_segmentation_previous_button');
-previousButton.Layout.Row = 3;
+previousButton.Layout.Row    = 3;
 previousButton.Layout.Column = 1;
 nextButton = uibutton(workflowGrid, 'push', ...
     'Text', 'Next', ...
     'Tooltip', 'Show the next image (S).', ...
     'ButtonPushedFcn', @handleNextImage, ...
     'Tag', 'bone_segmentation_next_button');
-nextButton.Layout.Row = 3;
+nextButton.Layout.Row    = 3;
 nextButton.Layout.Column = 2;
 
 exportButton = uibutton(workflowGrid, 'push', ...
@@ -602,7 +572,7 @@ exportButton = uibutton(workflowGrid, 'push', ...
     'FontWeight', 'bold', ...
     'ButtonPushedFcn', @handleExport, ...
     'Tag', 'bone_segmentation_export_button');
-exportButton.Layout.Row = 4;
+exportButton.Layout.Row    = 4;
 exportButton.Layout.Column = [1, 2];
 
 %% SELECT AND DISPLAY THE FIRST IMAGE
@@ -610,8 +580,7 @@ exportButton.Layout.Column = [1, 2];
 % Set the initial nonempty tab and local row before registering the tab
 % callback so setup cannot be mistaken for user navigation.
 sequenceTabGroup.SelectedTab = sequenceTabs(activeGroupIndex);
-sequenceTables(activeGroupIndex).Selection = ...
-    localIndexByState(currentImageIndex);
+sequenceTables(activeGroupIndex).Selection = localIndexByState(currentImageIndex);
 loadCurrentImage();
 for groupIndex = 1:numberOfGroups
     sequenceTables(groupIndex).SelectionChangedFcn = @handleTableSelection;
@@ -623,6 +592,11 @@ sequenceTabGroup.SelectionChangedFcn = @handleTabSelection;
 if shouldWaitForSegmentationResults && isvalid(segmentationFigure)
     uiwait(segmentationFigure);
 end
+
+%% NESTED CALLBACKS AND HELPERS
+% The functions below are nested: they read and change the variables of
+% launchBoneSegmentationTools directly. That is how the UI keeps its state
+% between button presses without global variables.
 
     function handleKeyboardShortcut(~, eventData)
         %HANDLEKEYBOARDSHORTCUT Route unmodified keys to workflow actions.
@@ -638,9 +612,7 @@ end
 
         % Ignore shortcuts while an ROI is being drawn and preserve standard
         % operating-system combinations such as Ctrl+A and Alt+D.
-        if ~hasActiveImage || isDrawingSegmentationArea || ...
-                isApplyingParameters || ...
-                ~isempty(eventData.Modifier)
+        if ~hasActiveImage || isDrawingSegmentationArea || isApplyingParameters || ~isempty(eventData.Modifier)
             return;
         end
 
@@ -683,6 +655,9 @@ end
             return;
         end
 
+        % The guard flag stops the programmatic table selection below from
+        % triggering handleTableSelection. The try/catch makes sure the flag
+        % is cleared again even when loading the image fails.
         isSynchronizingTableSelection = true;
         try
             % Save the live preview before leaving a populated group.
@@ -699,16 +674,12 @@ end
             else
                 % Restore the last local row visited in this group, or start at
                 % its first acquisition on the initial visit.
-                targetLocalIndex = ...
-                    lastSelectedLocalIndexByGroup(activeGroupIndex);
-                if targetLocalIndex < 1 || ...
-                        targetLocalIndex > numberOfImagesByGroup(activeGroupIndex)
+                targetLocalIndex = lastSelectedLocalIndexByGroup(activeGroupIndex);
+                if targetLocalIndex < 1 || targetLocalIndex > numberOfImagesByGroup(activeGroupIndex)
                     targetLocalIndex = 1;
                 end
-                currentImageIndex = ...
-                    stateIndicesByGroup{activeGroupIndex}(targetLocalIndex);
-                lastSelectedLocalIndexByGroup(activeGroupIndex) = ...
-                    targetLocalIndex;
+                currentImageIndex = stateIndicesByGroup{activeGroupIndex}(targetLocalIndex);
+                lastSelectedLocalIndexByGroup(activeGroupIndex) = targetLocalIndex;
                 hasActiveImage = true;
                 set(parameterStagePanels, 'Enable', 'on');
                 sequenceTables(activeGroupIndex).Selection = targetLocalIndex;
@@ -728,15 +699,13 @@ end
         %
         % Inputs:
         %   sourceTable : Table whose UserData contains its source group index.
-        %   eventData : Selection event containing the selected data row.
+        %   eventData   : Selection event containing the selected data row.
         %
         % Outputs:
         %   None. The callback updates the current image and UI state.
 
         % Ignore programmatic selection updates made during navigation.
-        if isSynchronizingTableSelection || isDrawingSegmentationArea || ...
-                isApplyingParameters || ...
-                isempty(eventData.Selection)
+        if isSynchronizingTableSelection || isDrawingSegmentationArea || isApplyingParameters || isempty(eventData.Selection)
             return;
         end
 
@@ -750,11 +719,9 @@ end
         % Resolve the stable local position, then map the composite identity to
         % the flat processing-state index used by the established pipeline.
         targetGroupIndex = sourceTable.UserData;
-        targetLocalIndex = ...
-            currentTableData.SequencePosition(selectedDataRow);
+        targetLocalIndex = currentTableData.SequencePosition(selectedDataRow);
         lastSelectedLocalIndexByGroup(targetGroupIndex) = targetLocalIndex;
-        targetImageIndex = ...
-            stateIndicesByGroup{targetGroupIndex}(targetLocalIndex);
+        targetImageIndex = stateIndicesByGroup{targetGroupIndex}(targetLocalIndex);
         navigateToImage(targetImageIndex);
     end
 
@@ -771,9 +738,8 @@ end
 
         cla(imageAxes);
         axis(imageAxes, 'off');
-        text(imageAxes, 0.5, 0.5, sprintf( ...
-            'No selected ultrasound images are available in "%s".', ...
-            char(string(ultrasoundSequence(activeGroupIndex).name))), ...
+        emptyGroupMessage = sprintf('No selected ultrasound images are available in "%s".', char(string(ultrasoundSequence(activeGroupIndex).name)));
+        text(imageAxes, 0.5, 0.5, emptyGroupMessage, ...
             'Units', 'normalized', ...
             'HorizontalAlignment', 'center', ...
             'VerticalAlignment', 'middle', ...
@@ -811,8 +777,7 @@ end
         % Outputs:
         %   None. The callback updates the current logical area mask and preview.
 
-        if ~hasActiveImage || isDrawingSegmentationArea || ...
-                isApplyingParameters
+        if ~hasActiveImage || isDrawingSegmentationArea || isApplyingParameters
             return;
         end
 
@@ -827,15 +792,15 @@ end
         freehandRoi = [];
 
         try
-            numberOfRows = size(currentPreviewImage, 1);
-            numberOfColumns = size(currentPreviewImage, 2);
-            currentPlane = flatUltrasoundSequence(currentImageIndex).plane;
-            imageWidthMillimeters = double(currentPlane.W);
+            % The axes are in millimeters, the masks in pixels. Work out the
+            % size of one pixel so the drawn shape can be converted back.
+            numberOfRows           = size(currentPreviewImage, 1);
+            numberOfColumns        = size(currentPreviewImage, 2);
+            currentPlane           = flatUltrasoundSequence(currentImageIndex).plane;
+            imageWidthMillimeters  = double(currentPlane.W);
             imageHeightMillimeters = double(currentPlane.H);
-            pixelWidthMillimeters = ...
-                imageWidthMillimeters / numberOfColumns;
-            pixelHeightMillimeters = ...
-                imageHeightMillimeters / numberOfRows;
+            pixelWidthMillimeters  = imageWidthMillimeters / numberOfColumns;
+            pixelHeightMillimeters = imageHeightMillimeters / numberOfRows;
 
             % Bound drawing to the physical image edges and use cyan so the
             % selected area remains distinct from the red result coordinates.
@@ -844,24 +809,19 @@ end
                 'Color', [0.00, 0.75, 1.00], ...
                 'FaceAlpha', 0.10, ...
                 'LineWidth', 1.5, ...
-                'DrawingArea', [0, 0, ...
-                    imageWidthMillimeters, imageHeightMillimeters], ...
+                'DrawingArea', [0, 0, imageWidthMillimeters, imageHeightMillimeters], ...
                 'LabelVisible', 'off', ...
                 'Tag', 'bone_segmentation_freehand_area_roi');
 
             % Escape can return no usable ROI. Do not change the active mask
             % until a valid, nonempty replacement has been rasterized.
-            hasUsableRoi = ~isempty(freehandRoi) && ...
-                isvalid(freehandRoi) && size(freehandRoi.Position, 1) >= 3;
+            hasUsableRoi = ~isempty(freehandRoi) && isvalid(freehandRoi) && size(freehandRoi.Position, 1) >= 3;
             if hasUsableRoi
                 % Convert the millimeter ROI vertices back to one-based pixel
                 % centers because the processing masks remain pixel arrays.
-                roiColumns = ...
-                    freehandRoi.Position(:, 1) / pixelWidthMillimeters + 0.5;
-                roiRows = ...
-                    freehandRoi.Position(:, 2) / pixelHeightMillimeters + 0.5;
-                newAreaMask = poly2mask( ...
-                    roiColumns, roiRows, numberOfRows, numberOfColumns);
+                roiColumns  = freehandRoi.Position(:, 1) / pixelWidthMillimeters + 0.5;
+                roiRows     = freehandRoi.Position(:, 2) / pixelHeightMillimeters + 0.5;
+                newAreaMask = poly2mask(roiColumns, roiRows, numberOfRows, numberOfColumns);
                 delete(freehandRoi);
                 freehandRoi = [];
 
@@ -872,10 +832,7 @@ end
                     renderCurrentPreview();
                     refreshCurrentTableRow();
                 else
-                    uialert(segmentationFigure, ...
-                        'The drawn area did not contain any image pixels.', ...
-                        'Empty segmentation area', ...
-                        'Icon', 'warning');
+                    uialert(segmentationFigure, 'The drawn area did not contain any image pixels.', 'Empty segmentation area', 'Icon', 'warning');
                 end
             elseif ~isempty(freehandRoi) && isvalid(freehandRoi)
                 % Remove a cancelled or underspecified ROI while retaining the
@@ -887,11 +844,8 @@ end
             if ~isempty(freehandRoi) && isvalid(freehandRoi)
                 delete(freehandRoi);
             end
-            uialert(segmentationFigure, ...
-                sprintf('Could not create the segmentation area:\n\n%s', ...
-                    drawError.message), ...
-                'Area drawing failed', ...
-                'Icon', 'error');
+            alertMessage = sprintf('Could not create the segmentation area:\n\n%s', drawError.message);
+            uialert(segmentationFigure, alertMessage, 'Area drawing failed', 'Icon', 'error');
         end
 
         % Restore controls after success, cancellation, or a handled error.
@@ -929,8 +883,7 @@ end
         % Outputs:
         %   None. The callback updates the current area state and preview.
 
-        if isDrawingSegmentationArea || isApplyingParameters || ...
-                ~currentUsesCustomSegmentationArea
+        if isDrawingSegmentationArea || isApplyingParameters || ~currentUsesCustomSegmentationArea
             return;
         end
 
@@ -954,8 +907,7 @@ end
         %   None. It updates the status label and area-action buttons.
 
         if currentUsesCustomSegmentationArea
-            areaStatusLabel.Text = sprintf( ...
-                'Area: Custom (%d pixels)', nnz(currentSegmentationAreaMask));
+            areaStatusLabel.Text = sprintf('Area: Custom (%d pixels)', nnz(currentSegmentationAreaMask));
             drawAreaButton.Text = 'Replace area';
             useFullImageButton.Enable = 'on';
         else
@@ -979,29 +931,30 @@ end
         % Outputs:
         %   None. The helper updates currentParameters and redraws the preview.
 
+        % Each case clamps the value to its control limits, stores it, and
+        % writes it back to BOTH the slider and the field so they agree.
         switch parameterName
             case 'brightness'
                 % Brightness uses whole intensity units for predictable tuning.
                 newValue = round(min(max(double(requestedValue), -100), 100));
                 currentParameters.brightness = newValue;
                 brightnessSlider.Value = newValue;
-                brightnessField.Value = newValue;
+                brightnessField.Value  = newValue;
             case 'contrast'
                 % Contrast remains continuous because small scale changes are useful.
                 newValue = min(max(double(requestedValue), 0.25), 3.00);
                 currentParameters.contrast = newValue;
                 contrastSlider.Value = newValue;
-                contrastField.Value = newValue;
+                contrastField.Value  = newValue;
             case 'threshold'
                 % Thresholding operates on uint8 values, so fractional values
                 % do not describe a different segmentation result.
                 newValue = round(min(max(double(requestedValue), 0), 255));
                 currentParameters.threshold = newValue;
                 thresholdSlider.Value = newValue;
-                thresholdField.Value = newValue;
+                thresholdField.Value  = newValue;
             otherwise
-                error('launchBoneSegmentationTools:UnknownContinuousParameter', ...
-                    'Unknown continuous parameter: %s', parameterName);
+                error('launchBoneSegmentationTools:UnknownContinuousParameter', 'Unknown continuous parameter: %s', parameterName);
         end
 
         % Remember that this preview differs from the last loaded state until
@@ -1030,25 +983,22 @@ end
                 newValue = round(min(max(double(requestedValue), 0), 10));
                 currentParameters.openingRadius = newValue;
                 openingRadiusSlider.Value = newValue;
-                openingRadiusField.Value = newValue;
+                openingRadiusField.Value  = newValue;
             case 'closingRadius'
                 newValue = round(min(max(double(requestedValue), 0), 10));
                 currentParameters.closingRadius = newValue;
                 closingRadiusSlider.Value = newValue;
-                closingRadiusField.Value = newValue;
+                closingRadiusField.Value  = newValue;
             case 'minimumRegionArea'
                 % Keep the value meaningful for both the current image and the
                 % finite slider range used for interactive tuning.
-                maximumArea = min( ...
-                    numel(flatUltrasoundSequence(currentImageIndex).plane.image), ...
-                    minimumRegionAreaSliderMaximum);
+                maximumArea = min(numel(flatUltrasoundSequence(currentImageIndex).plane.image), minimumRegionAreaSliderMaximum);
                 newValue = round(min(max(double(requestedValue), 0), maximumArea));
                 currentParameters.minimumRegionArea = newValue;
                 minimumAreaSlider.Value = newValue;
-                minimumAreaField.Value = newValue;
+                minimumAreaField.Value  = newValue;
             otherwise
-                error('launchBoneSegmentationTools:UnknownDiscreteParameter', ...
-                    'Unknown discrete parameter: %s', parameterName);
+                error('launchBoneSegmentationTools:UnknownDiscreteParameter', 'Unknown discrete parameter: %s', parameterName);
         end
 
         currentImageHasUserEdits = true;
@@ -1067,12 +1017,9 @@ end
         % Outputs:
         %   None. The callback updates the threshold controls and preview.
 
-        currentStoredImage = ...
-            flatUltrasoundSequence(currentImageIndex).plane.image;
-        displayedImage = currentStoredImage.';
-        preprocessedImage = applyBrightnessAndContrast( ...
-            displayedImage, currentParameters.brightness, ...
-            currentParameters.contrast);
+        currentStoredImage = flatUltrasoundSequence(currentImageIndex).plane.image;
+        displayedImage     = currentStoredImage.';
+        preprocessedImage  = applyBrightnessAndContrast(displayedImage, currentParameters.brightness, currentParameters.contrast);
         automaticThreshold = calculateAutomaticThreshold(preprocessedImage);
         updateContinuousParameter('threshold', automaticThreshold);
     end
@@ -1088,8 +1035,7 @@ end
         % Outputs:
         %   None. The callback resets controls and redraws the current image.
 
-        currentStoredImage = ...
-            flatUltrasoundSequence(currentImageIndex).plane.image;
+        currentStoredImage = flatUltrasoundSequence(currentImageIndex).plane.image;
         currentParameters = createDefaultProcessingParameters(currentStoredImage);
         currentImageHasUserEdits = true;
         writeControlsFromCurrentParameters();
@@ -1108,20 +1054,16 @@ end
         % Outputs:
         %   None. A confirmed operation updates only the active tab's images.
 
-        if ~hasActiveImage || isDrawingSegmentationArea || ...
-                isApplyingParameters
+        if ~hasActiveImage || isDrawingSegmentationArea || isApplyingParameters
             return;
         end
         targetStateIndices = stateIndicesByGroup{activeGroupIndex};
-        activeGroupName = ...
-            char(string(ultrasoundSequence(activeGroupIndex).name));
-        confirmation = uiconfirm(segmentationFigure, ...
-            sprintf([ ...
-                'Apply the current processing parameters to all %d images ' ...
-                'in tab "%s"?\n\nPer-image custom segmentation areas ' ...
-                'will be preserved.'], ...
-                numel(targetStateIndices), activeGroupName), ...
-            'Apply parameters to active tab?', ...
+        activeGroupName = char(string(ultrasoundSequence(activeGroupIndex).name));
+
+        % Ask first, because this replaces the results of every image in the tab.
+        confirmationMessage = sprintf(['Apply the current processing parameters to all %d images in tab "%s"?\n\n' ...
+                                       'Per-image custom segmentation areas will be preserved.'], numel(targetStateIndices), activeGroupName);
+        confirmation = uiconfirm(segmentationFigure, confirmationMessage, 'Apply parameters to active tab?', ...
             'Options', {'Apply to tab', 'Cancel'}, ...
             'DefaultOption', 2, ...
             'CancelOption', 2, ...
@@ -1129,8 +1071,7 @@ end
         if strcmp(confirmation, 'Cancel')
             return;
         end
-        applyParametersToStateIndices( ...
-            targetStateIndices, sprintf('tab "%s"', activeGroupName));
+        applyParametersToStateIndices(targetStateIndices, sprintf('tab "%s"', activeGroupName));
     end
 
     function handleApplyParametersToAll(~, ~)
@@ -1144,16 +1085,14 @@ end
         % Outputs:
         %   None. A confirmed operation updates every internal image state.
 
-        if ~hasActiveImage || isDrawingSegmentationArea || ...
-                isApplyingParameters
+        if ~hasActiveImage || isDrawingSegmentationArea || isApplyingParameters
             return;
         end
-        confirmation = uiconfirm(segmentationFigure, ...
-            sprintf([ ...
-                'Apply the current processing parameters to all %d images ' ...
-                'across every tab?\n\nPer-image custom segmentation areas ' ...
-                'will be preserved.'], numberOfImages), ...
-            'Apply parameters to all images?', ...
+
+        % Ask first, because this replaces the results of every image.
+        confirmationMessage = sprintf(['Apply the current processing parameters to all %d images across every tab?\n\n' ...
+                                       'Per-image custom segmentation areas will be preserved.'], numberOfImages);
+        confirmation = uiconfirm(segmentationFigure, confirmationMessage, 'Apply parameters to all images?', ...
             'Options', {'Apply to all', 'Cancel'}, ...
             'DefaultOption', 2, ...
             'CancelOption', 2, ...
@@ -1176,34 +1115,30 @@ end
         % Outputs:
         %   None. Successful processing replaces committed target records.
 
-        parametersToApply = currentParameters;
-        numberOfTargets = numel(targetStateIndices);
-        replacementParameters = repmat( ...
-            parametersToApply, 1, numberOfTargets);
-        replacementMasks = cell(1, numberOfTargets);
-        replacementCoordinates = cell(1, numberOfTargets);
-        replacementAreaMasks = cell(1, numberOfTargets);
+        % Collect every new result in "replacement" arrays first. Only after
+        % all images succeed are they copied into the committed arrays.
+        parametersToApply         = currentParameters;
+        numberOfTargets           = numel(targetStateIndices);
+        replacementParameters     = repmat(parametersToApply, 1, numberOfTargets);
+        replacementMasks          = cell(1, numberOfTargets);
+        replacementCoordinates    = cell(1, numberOfTargets);
+        replacementAreaMasks      = cell(1, numberOfTargets);
         replacementUsesCustomArea = false(1, numberOfTargets);
-        replacementPointCounts = zeros(numberOfTargets, 1);
-        replacementAreaStatus = repmat("Full", numberOfTargets, 1);
-        replacementBlobQuality = blobQualityValues(targetStateIndices);
+        replacementPointCounts    = zeros(numberOfTargets, 1);
+        replacementAreaStatus     = repmat("Full", numberOfTargets, 1);
+        replacementBlobQuality    = blobQualityValues(targetStateIndices);
 
         % Resolve target areas before processing. The current image may contain
         % a live uncommitted area, while other images use committed or full areas.
         for targetPosition = 1:numberOfTargets
             targetStateIndex = targetStateIndices(targetPosition);
-            displayedImageSize = size( ...
-                flatUltrasoundSequence(targetStateIndex).plane.image.');
+            displayedImageSize = size(flatUltrasoundSequence(targetStateIndex).plane.image.');
             if targetStateIndex == currentImageIndex
-                replacementAreaMasks{targetPosition} = ...
-                    currentSegmentationAreaMask;
-                replacementUsesCustomArea(targetPosition) = ...
-                    currentUsesCustomSegmentationArea;
+                replacementAreaMasks{targetPosition}      = currentSegmentationAreaMask;
+                replacementUsesCustomArea(targetPosition) = currentUsesCustomSegmentationArea;
             elseif isImageProcessed(targetStateIndex)
-                replacementAreaMasks{targetPosition} = ...
-                    committedSegmentationAreaMasks{targetStateIndex};
-                replacementUsesCustomArea(targetPosition) = ...
-                    committedUsesCustomSegmentationArea(targetStateIndex);
+                replacementAreaMasks{targetPosition}      = committedSegmentationAreaMasks{targetStateIndex};
+                replacementUsesCustomArea(targetPosition) = committedUsesCustomSegmentationArea(targetStateIndex);
             else
                 replacementAreaMasks{targetPosition} = true(displayedImageSize);
             end
@@ -1223,36 +1158,28 @@ end
         try
             progressDialog = uiprogressdlg(segmentationFigure, ...
                 'Title', 'Applying Segmentation Parameters', ...
-                'Message', sprintf( ...
-                    'Processing image 1 of %d in %s...', ...
-                    numberOfTargets, scopeText), ...
+                'Message', sprintf('Processing image 1 of %d in %s...', numberOfTargets, scopeText), ...
                 'Value', 0, ...
                 'Cancelable', 'off', ...
                 'Indeterminate', 'off');
 
             for targetPosition = 1:numberOfTargets
                 targetStateIndex = targetStateIndices(targetPosition);
-                progressDialog.Message = sprintf( ...
-                    'Processing image %d of %d in %s...', ...
-                    targetPosition, numberOfTargets, scopeText);
-                [~, fullSegmentationMask, fullBoundaryCoordinates] = ...
-                    applyBoneSegmentationPipeline( ...
-                        flatUltrasoundSequence(targetStateIndex).plane.image, ...
-                        parametersToApply);
-                [replacementMasks{targetPosition}, ...
-                    replacementCoordinates{targetPosition}] = ...
-                    applySegmentationAreaMask( ...
-                        fullSegmentationMask, fullBoundaryCoordinates, ...
-                        replacementAreaMasks{targetPosition});
-                replacementPointCounts(targetPosition) = size( ...
-                    replacementCoordinates{targetPosition}, 1);
-                replacementBlobQuality(targetPosition) = ...
-                    classifySegmentationBlobQuality( ...
-                    replacementMasks{targetPosition});
+                progressDialog.Message = sprintf('Processing image %d of %d in %s...', targetPosition, numberOfTargets, scopeText);
+
+                % Run the pipeline on the full image, then clip the result to
+                % this image's segmentation area.
+                [~, fullSegmentationMask, fullBoundaryCoordinates] = applyBoneSegmentationPipeline(flatUltrasoundSequence(targetStateIndex).plane.image, parametersToApply);
+                [replacementMasks{targetPosition}, replacementCoordinates{targetPosition}] = applySegmentationAreaMask(fullSegmentationMask, fullBoundaryCoordinates, replacementAreaMasks{targetPosition});
+                replacementPointCounts(targetPosition) = size(replacementCoordinates{targetPosition}, 1);
+                replacementBlobQuality(targetPosition) = classifySegmentationBlobQuality(replacementMasks{targetPosition});
+
                 progressDialog.Value = targetPosition / numberOfTargets;
                 drawnow limitrate;
             end
         catch processingError
+            % Roll back: nothing was committed yet, so only the UI needs to
+            % be unlocked again before telling the user what went wrong.
             if ~isempty(progressDialog) && isvalid(progressDialog)
                 close(progressDialog);
             end
@@ -1262,12 +1189,8 @@ end
                 set(parameterStagePanels, 'Enable', 'on');
                 refreshSegmentationAreaControls();
                 refreshProgressAndNavigation();
-                uialert(segmentationFigure, ...
-                    sprintf( ...
-                        'No images were updated because processing failed:\n\n%s', ...
-                        processingError.message), ...
-                    'Could not apply parameters', ...
-                    'Icon', 'error');
+                alertMessage = sprintf('No images were updated because processing failed:\n\n%s', processingError.message);
+                uialert(segmentationFigure, alertMessage, 'Could not apply parameters', 'Icon', 'error');
             end
             return;
         end
@@ -1276,40 +1199,35 @@ end
         end
 
         % Commit only the fully calculated target records as one state change.
-        committedParameters(targetStateIndices) = replacementParameters;
-        committedMasks(targetStateIndices) = replacementMasks;
-        committedCoordinates(targetStateIndices) = replacementCoordinates;
-        committedSegmentationAreaMasks(targetStateIndices) = replacementAreaMasks;
-        committedUsesCustomSegmentationArea(targetStateIndices) = ...
-            replacementUsesCustomArea;
-        isImageProcessed(targetStateIndices) = true;
-        pointCounts(targetStateIndices) = replacementPointCounts;
-        statusValues(targetStateIndices) = "Processed";
-        areaStatusValues(targetStateIndices) = replacementAreaStatus;
-        blobQualityValues(targetStateIndices) = replacementBlobQuality;
+        committedParameters(targetStateIndices)                 = replacementParameters;
+        committedMasks(targetStateIndices)                      = replacementMasks;
+        committedCoordinates(targetStateIndices)                = replacementCoordinates;
+        committedSegmentationAreaMasks(targetStateIndices)      = replacementAreaMasks;
+        committedUsesCustomSegmentationArea(targetStateIndices) = replacementUsesCustomArea;
+        isImageProcessed(targetStateIndices)                    = true;
+        pointCounts(targetStateIndices)                         = replacementPointCounts;
+        statusValues(targetStateIndices)                        = "Processed";
+        areaStatusValues(targetStateIndices)                    = replacementAreaStatus;
+        blobQualityValues(targetStateIndices)                   = replacementBlobQuality;
         lastCommittedParameters = parametersToApply;
-        currentParameters = parametersToApply;
-        currentSegmentationAreaMask = ...
-            committedSegmentationAreaMasks{currentImageIndex};
-        currentUsesCustomSegmentationArea = ...
-            committedUsesCustomSegmentationArea(currentImageIndex);
-        currentImageHasUserEdits = false;
+        currentParameters       = parametersToApply;
+        currentSegmentationAreaMask       = committedSegmentationAreaMasks{currentImageIndex};
+        currentUsesCustomSegmentationArea = committedUsesCustomSegmentationArea(currentImageIndex);
+        currentImageHasUserEdits      = false;
         hasUnexportedCommittedChanges = true;
 
         refreshAllGroupTables();
         writeControlsFromCurrentParameters();
         renderCurrentPreview();
 
+        % Unlock the UI and report success.
         isApplyingParameters = false;
         setSequenceTablesEnabled(true);
         set(parameterStagePanels, 'Enable', 'on');
         refreshSegmentationAreaControls();
         refreshProgressAndNavigation();
-        uialert(segmentationFigure, ...
-            sprintf('Applied the current parameters to %d image(s) in %s.', ...
-                numberOfTargets, scopeText), ...
-            'Parameters applied', ...
-            'Icon', 'success');
+        alertMessage = sprintf('Applied the current parameters to %d image(s) in %s.', numberOfTargets, scopeText);
+        uialert(segmentationFigure, alertMessage, 'Parameters applied', 'Icon', 'success');
     end
 
     function handlePreviousImage(~, ~)
@@ -1357,8 +1275,7 @@ end
 
         % Ignore invalid or no-op requests. Boundary buttons are disabled too,
         % but this check protects programmatic callback calls.
-        if ~hasActiveImage || isDrawingSegmentationArea || ...
-                isApplyingParameters || ...
+        if ~hasActiveImage || isDrawingSegmentationArea || isApplyingParameters || ...
                 targetImageIndex < 1 || targetImageIndex > numberOfImages || ...
                 targetImageIndex == currentImageIndex
             return;
@@ -1370,8 +1287,8 @@ end
         try
             commitCurrentImage();
             currentImageIndex = targetImageIndex;
-            activeGroupIndex = groupIndexByState(currentImageIndex);
-            targetLocalIndex = localIndexByState(currentImageIndex);
+            activeGroupIndex  = groupIndexByState(currentImageIndex);
+            targetLocalIndex  = localIndexByState(currentImageIndex);
             lastSelectedLocalIndexByGroup(activeGroupIndex) = targetLocalIndex;
             hasActiveImage = true;
             sequenceTabGroup.SelectedTab = sequenceTabs(activeGroupIndex);
@@ -1400,26 +1317,22 @@ end
 
         % Compare against the prior committed record so revisiting an unchanged
         % image does not create a false unexported-change warning.
+        % Each line compares one committed value with its live counterpart.
         resultChanged = ~wasAlreadyProcessed || ...
-            ~isequaln(committedParameters(currentImageIndex), currentParameters) || ...
-            ~isequaln(committedMasks{currentImageIndex}, currentPreviewMask) || ...
-            ~isequaln(committedCoordinates{currentImageIndex}, ...
-                currentPreviewCoordinates) || ...
-            ~isequaln(committedSegmentationAreaMasks{currentImageIndex}, ...
-                currentSegmentationAreaMask) || ...
-            committedUsesCustomSegmentationArea(currentImageIndex) ~= ...
-                currentUsesCustomSegmentationArea;
+            ~isequaln(committedParameters(currentImageIndex),            currentParameters) || ...
+            ~isequaln(committedMasks{currentImageIndex},                 currentPreviewMask) || ...
+            ~isequaln(committedCoordinates{currentImageIndex},           currentPreviewCoordinates) || ...
+            ~isequaln(committedSegmentationAreaMasks{currentImageIndex}, currentSegmentationAreaMask) || ...
+            committedUsesCustomSegmentationArea(currentImageIndex) ~= currentUsesCustomSegmentationArea;
 
-        committedParameters(currentImageIndex) = currentParameters;
-        committedMasks{currentImageIndex} = currentPreviewMask;
-        committedCoordinates{currentImageIndex} = currentPreviewCoordinates;
-        committedSegmentationAreaMasks{currentImageIndex} = ...
-            currentSegmentationAreaMask;
-        committedUsesCustomSegmentationArea(currentImageIndex) = ...
-            currentUsesCustomSegmentationArea;
-        isImageProcessed(currentImageIndex) = true;
-        pointCounts(currentImageIndex) = size(currentPreviewCoordinates, 1);
-        statusValues(currentImageIndex) = "Processed";
+        committedParameters(currentImageIndex)                 = currentParameters;
+        committedMasks{currentImageIndex}                      = currentPreviewMask;
+        committedCoordinates{currentImageIndex}                = currentPreviewCoordinates;
+        committedSegmentationAreaMasks{currentImageIndex}      = currentSegmentationAreaMask;
+        committedUsesCustomSegmentationArea(currentImageIndex) = currentUsesCustomSegmentationArea;
+        isImageProcessed(currentImageIndex)                    = true;
+        pointCounts(currentImageIndex)                         = size(currentPreviewCoordinates, 1);
+        statusValues(currentImageIndex)                        = "Processed";
         if currentUsesCustomSegmentationArea
             areaStatusValues(currentImageIndex) = "Custom";
         else
@@ -1430,8 +1343,7 @@ end
         % the next image that has not yet been processed.
         lastCommittedParameters = currentParameters;
         currentImageHasUserEdits = false;
-        hasUnexportedCommittedChanges = ...
-            hasUnexportedCommittedChanges || resultChanged;
+        hasUnexportedCommittedChanges = hasUnexportedCommittedChanges || resultChanged;
 
         refreshCurrentTableRow();
         refreshProgressAndNavigation();
@@ -1449,15 +1361,12 @@ end
         %   None. The helper updates controls, preview, table, and navigation.
 
         if isImageProcessed(currentImageIndex)
-            currentParameters = committedParameters(currentImageIndex);
-            currentSegmentationAreaMask = ...
-                committedSegmentationAreaMasks{currentImageIndex};
-            currentUsesCustomSegmentationArea = ...
-                committedUsesCustomSegmentationArea(currentImageIndex);
+            currentParameters                 = committedParameters(currentImageIndex);
+            currentSegmentationAreaMask       = committedSegmentationAreaMasks{currentImageIndex};
+            currentUsesCustomSegmentationArea = committedUsesCustomSegmentationArea(currentImageIndex);
         else
-            currentParameters = lastCommittedParameters;
-            currentSegmentationAreaMask = true(size( ...
-                flatUltrasoundSequence(currentImageIndex).plane.image.'));
+            currentParameters                 = lastCommittedParameters;
+            currentSegmentationAreaMask       = true(size(flatUltrasoundSequence(currentImageIndex).plane.image.'));
             currentUsesCustomSegmentationArea = false;
         end
         currentImageHasUserEdits = false;
@@ -1480,18 +1389,18 @@ end
         % Outputs:
         %   None. The helper writes values to sliders and numeric fields.
 
-        brightnessSlider.Value = currentParameters.brightness;
-        brightnessField.Value = currentParameters.brightness;
-        contrastSlider.Value = currentParameters.contrast;
-        contrastField.Value = currentParameters.contrast;
-        thresholdSlider.Value = currentParameters.threshold;
-        thresholdField.Value = currentParameters.threshold;
+        brightnessSlider.Value    = currentParameters.brightness;
+        brightnessField.Value     = currentParameters.brightness;
+        contrastSlider.Value      = currentParameters.contrast;
+        contrastField.Value       = currentParameters.contrast;
+        thresholdSlider.Value     = currentParameters.threshold;
+        thresholdField.Value      = currentParameters.threshold;
         openingRadiusSlider.Value = currentParameters.openingRadius;
-        openingRadiusField.Value = currentParameters.openingRadius;
+        openingRadiusField.Value  = currentParameters.openingRadius;
         closingRadiusSlider.Value = currentParameters.closingRadius;
-        closingRadiusField.Value = currentParameters.closingRadius;
-        minimumAreaSlider.Value = currentParameters.minimumRegionArea;
-        minimumAreaField.Value = currentParameters.minimumRegionArea;
+        closingRadiusField.Value  = currentParameters.closingRadius;
+        minimumAreaSlider.Value   = currentParameters.minimumRegionArea;
+        minimumAreaField.Value    = currentParameters.minimumRegionArea;
     end
 
     function renderCurrentPreview()
@@ -1505,27 +1414,22 @@ end
         % Outputs:
         %   None. It updates preview arrays and graphics in imageAxes.
 
+        % Run the pipeline on the full image, then clip the result to the
+        % current segmentation area.
         currentPlane = flatUltrasoundSequence(currentImageIndex).plane;
-        [currentPreviewImage, fullSegmentationMask, ...
-            fullBoundaryCoordinates] = applyBoneSegmentationPipeline( ...
-            currentPlane.image, currentParameters);
-        [currentPreviewMask, currentPreviewCoordinates] = ...
-            applySegmentationAreaMask( ...
-                fullSegmentationMask, fullBoundaryCoordinates, ...
-                currentSegmentationAreaMask);
+        [currentPreviewImage, fullSegmentationMask, fullBoundaryCoordinates] = applyBoneSegmentationPipeline(currentPlane.image, currentParameters);
+        [currentPreviewMask, currentPreviewCoordinates] = applySegmentationAreaMask(fullSegmentationMask, fullBoundaryCoordinates, currentSegmentationAreaMask);
 
         % Place every pixel center in physical ultrasound-plane coordinates.
         % Half-pixel offsets make the outer image edges land at 0, W, and H.
-        numberOfRows = size(currentPreviewImage, 1);
-        numberOfColumns = size(currentPreviewImage, 2);
-        imageWidthMillimeters = double(currentPlane.W);
-        imageHeightMillimeters = double(currentPlane.H);
-        pixelWidthMillimeters = imageWidthMillimeters / numberOfColumns;
-        pixelHeightMillimeters = imageHeightMillimeters / numberOfRows;
-        columnCentersMillimeters = ...
-            ((1:numberOfColumns) - 0.5) * pixelWidthMillimeters;
-        rowCentersMillimeters = ...
-            ((1:numberOfRows) - 0.5) * pixelHeightMillimeters;
+        numberOfRows             = size(currentPreviewImage, 1);
+        numberOfColumns          = size(currentPreviewImage, 2);
+        imageWidthMillimeters    = double(currentPlane.W);
+        imageHeightMillimeters   = double(currentPlane.H);
+        pixelWidthMillimeters    = imageWidthMillimeters / numberOfColumns;
+        pixelHeightMillimeters   = imageHeightMillimeters / numberOfRows;
+        columnCentersMillimeters = ((1:numberOfColumns) - 0.5) * pixelWidthMillimeters;
+        rowCentersMillimeters    = ((1:numberOfRows) - 0.5) * pixelHeightMillimeters;
 
         % Replace the previous image and overlay while preserving fixed uint8
         % display limits so brightness and contrast changes remain visible.
@@ -1533,9 +1437,7 @@ end
         % its explanatory message.
         cla(imageAxes);
         axis(imageAxes, 'on');
-        imageHandle = imagesc(imageAxes, ...
-            columnCentersMillimeters, rowCentersMillimeters, ...
-            currentPreviewImage, [0, 255]);
+        imageHandle = imagesc(imageAxes, columnCentersMillimeters, rowCentersMillimeters, currentPreviewImage, [0, 255]);
         imageHandle.HitTest = 'off';
         imageHandle.PickableParts = 'none';
         axis(imageAxes, 'image');
@@ -1546,11 +1448,9 @@ end
 
         % Show the selected area separately from the result. Cyan marks the
         % custom area, while red remains reserved for bone-boundary points.
+        % The single contour level 0.5 traces the edge of the 0/1 area mask.
         if currentUsesCustomSegmentationArea
-            [~, areaContour] = contour(imageAxes, ...
-                columnCentersMillimeters, rowCentersMillimeters, ...
-                double(currentSegmentationAreaMask), ...
-                [0.5, 0.5], ...
+            [~, areaContour] = contour(imageAxes, columnCentersMillimeters, rowCentersMillimeters, double(currentSegmentationAreaMask), [0.5, 0.5], ...
                 'Color', [0.00, 0.75, 1.00], ...
                 'LineWidth', 1.5);
             areaContour.Tag = 'bone_segmentation_area_boundary_overlay';
@@ -1559,17 +1459,11 @@ end
         end
 
         % Draw boundary pixels last so they remain visible over bright echoes.
+        % Coordinates are [row, column] pixels; convert them to millimeters.
         if ~isempty(currentPreviewCoordinates)
-            boundaryColumnsMillimeters = ...
-                (currentPreviewCoordinates(:, 2) - 0.5) * ...
-                pixelWidthMillimeters;
-            boundaryRowsMillimeters = ...
-                (currentPreviewCoordinates(:, 1) - 0.5) * ...
-                pixelHeightMillimeters;
-            segmentationOverlay = plot(imageAxes, ...
-                boundaryColumnsMillimeters, ...
-                boundaryRowsMillimeters, ...
-                'r.', ...
+            boundaryColumnsMillimeters = (currentPreviewCoordinates(:, 2) - 0.5) * pixelWidthMillimeters;
+            boundaryRowsMillimeters    = (currentPreviewCoordinates(:, 1) - 0.5) * pixelHeightMillimeters;
+            segmentationOverlay = plot(imageAxes, boundaryColumnsMillimeters, boundaryRowsMillimeters, 'r.', ...
                 'MarkerSize', 7, ...
                 'Tag', 'bone_segmentation_boundary_overlay');
             segmentationOverlay.HitTest = 'off';
@@ -1577,18 +1471,15 @@ end
         end
         hold(imageAxes, 'off');
 
-        title(imageAxes, { ...
-            sprintf('%s | Bone %s', ...
-                char(string(currentPlane.snapshotName)), ...
-                char(string(currentPlane.bone))), ...
-            sprintf(['Tab image %d of %d | Overall %d of %d | ' ...
-                'Source %g | Boundary points: %d'], ...
-                localIndexByState(currentImageIndex), ...
-                numberOfImagesByGroup(activeGroupIndex), ...
-                currentImageIndex, numberOfImages, ...
-                double(flatUltrasoundSequence(currentImageIndex).sourceIndex), ...
-                size(currentPreviewCoordinates, 1))}, ...
-            'Interpreter', 'none');
+        % Two-line title: what is shown, then where it sits in the sequence.
+        % Each argument line below fills one " | " part of the second line.
+        titleFirstLine = sprintf('%s | Bone %s', char(string(currentPlane.snapshotName)), char(string(currentPlane.bone)));
+        titleSecondLine = sprintf('Tab image %d of %d | Overall %d of %d | Source %g | Boundary points: %d', ...
+            localIndexByState(currentImageIndex), numberOfImagesByGroup(activeGroupIndex), ...
+            currentImageIndex, numberOfImages, ...
+            double(flatUltrasoundSequence(currentImageIndex).sourceIndex), ...
+            size(currentPreviewCoordinates, 1));
+        title(imageAxes, {titleFirstLine, titleSecondLine}, 'Interpreter', 'none');
         xlabel(imageAxes, 'Width (mm)');
         ylabel(imageAxes, 'Height (mm)');
         drawnow limitrate;
@@ -1605,10 +1496,10 @@ end
         % Outputs:
         %   None. It updates the owning group table and preserves selection.
 
-        currentGroupIndex = groupIndexByState(currentImageIndex);
-        currentLocalIndex = localIndexByState(currentImageIndex);
+        currentGroupIndex    = groupIndexByState(currentImageIndex);
+        currentLocalIndex    = localIndexByState(currentImageIndex);
         currentSequenceTable = sequenceTables(currentGroupIndex);
-        currentTableData = currentSequenceTable.Data;
+        currentTableData     = currentSequenceTable.Data;
 
         % Mark a processed result as modified while its preview differs from the
         % last commit. A new image remains explicitly unprocessed until leaving.
@@ -1623,10 +1514,9 @@ end
         % Do not treat an automatically rendered preview as reviewed. Once an
         % image is processed, show quality from its live preview immediately.
         if isImageProcessed(currentImageIndex)
-            blobQualityValues(currentImageIndex) = ...
-                classifySegmentationBlobQuality(currentPreviewMask);
+            blobQualityValues(currentImageIndex) = classifySegmentationBlobQuality(currentPreviewMask);
         else
-            blobQualityValues(currentImageIndex) = 'None';
+            blobQualityValues(currentImageIndex) = "None";
         end
 
         statusValues(currentImageIndex) = displayedStatus;
@@ -1636,12 +1526,12 @@ end
             displayedAreaStatus = "Full";
         end
         areaStatusValues(currentImageIndex) = displayedAreaStatus;
-        currentTableData.Status(currentLocalIndex) = displayedStatus;
-        currentTableData.BlobQuality(currentLocalIndex) = ...
-            blobQualityValues(currentImageIndex);
-        currentTableData.Area(currentLocalIndex) = displayedAreaStatus;
-        currentTableData.PointCount(currentLocalIndex) = ...
-            size(currentPreviewCoordinates, 1);
+
+        % Write the new values into this image's row of its group table.
+        currentTableData.Status(currentLocalIndex)      = displayedStatus;
+        currentTableData.BlobQuality(currentLocalIndex) = blobQualityValues(currentImageIndex);
+        currentTableData.Area(currentLocalIndex)        = displayedAreaStatus;
+        currentTableData.PointCount(currentLocalIndex)  = size(currentPreviewCoordinates, 1);
         currentSequenceTable.Data = currentTableData;
 
         % Data assignment can rebuild the table's display, so restore the badge
@@ -1671,24 +1561,20 @@ end
             end
             currentSequenceTable = sequenceTables(groupIndexToRefresh);
             currentTableData = currentSequenceTable.Data;
-            currentTableData.Status = statusValues(currentStateIndices);
-            currentTableData.BlobQuality = ...
-                blobQualityValues(currentStateIndices);
-            currentTableData.Area = areaStatusValues(currentStateIndices);
-            currentTableData.PointCount = pointCounts(currentStateIndices);
+            currentTableData.Status      = statusValues(currentStateIndices);
+            currentTableData.BlobQuality = blobQualityValues(currentStateIndices);
+            currentTableData.Area        = areaStatusValues(currentStateIndices);
+            currentTableData.PointCount  = pointCounts(currentStateIndices);
             currentSequenceTable.Data = currentTableData;
 
             % Batch updates can change several quality groups at once, so rebuild
             % the compact set of styled cell targets for this source table.
-            applyBlobQualityTableStyles( ...
-                currentSequenceTable, blobQualityStyles);
+            applyBlobQualityTableStyles(currentSequenceTable, blobQualityStyles);
 
             % Restore the last stable local result rather than a visually
             % sorted row position.
-            selectedLocalIndex = ...
-                lastSelectedLocalIndexByGroup(groupIndexToRefresh);
-            if selectedLocalIndex >= 1 && ...
-                    selectedLocalIndex <= numel(currentStateIndices)
+            selectedLocalIndex = lastSelectedLocalIndexByGroup(groupIndexToRefresh);
+            if selectedLocalIndex >= 1 && selectedLocalIndex <= numel(currentStateIndices)
                 currentSequenceTable.Selection = selectedLocalIndex;
             end
         end
@@ -1707,8 +1593,7 @@ end
 
         % Empty tabs have no active image and keep all processing controls off.
         if ~hasActiveImage
-            workflowStatusLabel.Text = sprintf( ...
-                '%s: no images  |  Processed: %d / %d', ...
+            workflowStatusLabel.Text = sprintf('%s: no images  |  Processed: %d / %d', ...
                 char(string(ultrasoundSequence(activeGroupIndex).name)), ...
                 nnz(isImageProcessed), numberOfImages);
             previousButton.Enable = 'off';
@@ -1717,9 +1602,9 @@ end
         end
 
         % Show both local group position and global guided-sequence progress.
+        % Each argument line below fills one part of the label text.
         currentLocalIndex = localIndexByState(currentImageIndex);
-        workflowStatusLabel.Text = sprintf( ...
-            '%s: %d/%d  |  Overall: %d/%d  |  Processed: %d/%d', ...
+        workflowStatusLabel.Text = sprintf('%s: %d/%d  |  Overall: %d/%d  |  Processed: %d/%d', ...
             char(string(ultrasoundSequence(activeGroupIndex).name)), ...
             currentLocalIndex, numberOfImagesByGroup(activeGroupIndex), ...
             currentImageIndex, numberOfImages, ...
@@ -1748,21 +1633,18 @@ end
         % Outputs:
         %   None. It writes a selected MAT-file and updates export state.
 
-        if ~hasActiveImage || isDrawingSegmentationArea || ...
-                isApplyingParameters
+        if ~hasActiveImage || isDrawingSegmentationArea || isApplyingParameters
             return;
         end
 
         % Include the preview currently visible to the user before building the file.
         commitCurrentImage();
 
+        % Warn (but allow) when some images were never processed.
         numberUnprocessed = nnz(~isImageProcessed);
         if numberUnprocessed > 0
-            confirmation = uiconfirm(segmentationFigure, ...
-                sprintf(['%d image(s) are still unprocessed. They will be ' ...
-                    'included with empty coordinates and status "unprocessed".'], ...
-                    numberUnprocessed), ...
-                'Export incomplete segmentation', ...
+            confirmationMessage = sprintf('%d image(s) are still unprocessed. They will be included with empty coordinates and status "unprocessed".', numberUnprocessed);
+            confirmation = uiconfirm(segmentationFigure, confirmationMessage, 'Export incomplete segmentation', ...
                 'Options', {'Export all', 'Cancel'}, ...
                 'DefaultOption', 1, ...
                 'CancelOption', 2, ...
@@ -1772,16 +1654,13 @@ end
             end
         end
 
-        exportTimestamp = char(datetime('now', ...
-            'Format', 'yyyyMMdd_HHmmss'));
-        defaultFileName = sprintf( ...
-            'boneSegmentation_%s.mat', exportTimestamp);
+        % Suggest a timestamped file name in the configured output directory.
+        exportTimestamp = char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'));
+        defaultFileName = sprintf('boneSegmentation_%s.mat', exportTimestamp);
         defaultExportPath = fullfile(outputDirectory, defaultFileName);
 
-        [selectedFileName, selectedDirectory] = uiputfile( ...
-            {'*.mat', 'MAT-files (*.mat)'}, ...
-            'Export bone segmentation results', ...
-            defaultExportPath);
+        % uiputfile returns 0 for both outputs when the user cancels.
+        [selectedFileName, selectedDirectory] = uiputfile({'*.mat', 'MAT-files (*.mat)'}, 'Export bone segmentation results', defaultExportPath);
         if isequal(selectedFileName, 0) || isequal(selectedDirectory, 0)
             return;
         end
@@ -1800,23 +1679,16 @@ end
             'numberOfFrames', numberOfImages);
         outputFilePath = fullfile(selectedDirectory, selectedFileName);
         try
-            save(outputFilePath, ...
-                'segmentationResults', 'segmentationMetadata', '-v7.3');
+            save(outputFilePath, 'segmentationResults', 'segmentationMetadata', '-v7.3');
         catch saveError
-            uialert(segmentationFigure, ...
-                sprintf('Could not export segmentation results:\n\n%s', ...
-                    saveError.message), ...
-                'Export failed', ...
-                'Icon', 'error');
+            alertMessage = sprintf('Could not export segmentation results:\n\n%s', saveError.message);
+            uialert(segmentationFigure, alertMessage, 'Export failed', 'Icon', 'error');
             return;
         end
 
         hasUnexportedCommittedChanges = false;
-        uialert(segmentationFigure, ...
-            sprintf('Exported %d image record(s).\n\nSaved to:\n%s', ...
-                numberOfImages, outputFilePath), ...
-            'Export complete', ...
-            'Icon', 'success');
+        alertMessage = sprintf('Exported %d image record(s).\n\nSaved to:\n%s', numberOfImages, outputFilePath);
+        uialert(segmentationFigure, alertMessage, 'Export complete', 'Icon', 'success');
 
         % Release a two-output caller only after the saved results are complete.
         if shouldWaitForSegmentationResults
@@ -1852,54 +1724,37 @@ end
             'bone', 'U', ...
             'path', '', ...
             'data', emptyResultData);
-        builtResults = repmat( ...
-            resultGroupTemplate, 1, numberOfGroups);
+        builtResults = repmat(resultGroupTemplate, 1, numberOfGroups);
 
         for resultGroupIndex = 1:numberOfGroups
-            builtResults(resultGroupIndex).name = ...
-                ultrasoundSequence(resultGroupIndex).name;
-            builtResults(resultGroupIndex).bone = ...
-                ultrasoundSequence(resultGroupIndex).bone;
-            builtResults(resultGroupIndex).path = ...
-                ultrasoundSequence(resultGroupIndex).path;
+            % Copy the group's identity fields from the input.
+            builtResults(resultGroupIndex).name = ultrasoundSequence(resultGroupIndex).name;
+            builtResults(resultGroupIndex).bone = ultrasoundSequence(resultGroupIndex).bone;
+            builtResults(resultGroupIndex).path = ultrasoundSequence(resultGroupIndex).path;
             currentStateIndices = stateIndicesByGroup{resultGroupIndex};
-            currentGroupResults = repmat( ...
-                resultTemplate, 1, numel(currentStateIndices));
+            currentGroupResults = repmat(resultTemplate, 1, numel(currentStateIndices));
 
             for localResultIndex = 1:numel(currentStateIndices)
                 resultStateIndex = currentStateIndices(localResultIndex);
-                displayedImageSize = size( ...
-                    flatUltrasoundSequence(resultStateIndex).plane.image.');
-                currentGroupResults(localResultIndex).sequencePosition = ...
-                    localResultIndex;
-                currentGroupResults(localResultIndex).sourceIndex = ...
-                    ultrasoundSequence(resultGroupIndex).data( ...
-                    localResultIndex).sourceIndex;
-                currentGroupResults(localResultIndex).processingParameters = ...
-                    committedParameters(resultStateIndex);
+                displayedImageSize = size(flatUltrasoundSequence(resultStateIndex).plane.image.');
+                currentGroupResults(localResultIndex).sequencePosition     = localResultIndex;
+                currentGroupResults(localResultIndex).sourceIndex          = ultrasoundSequence(resultGroupIndex).data(localResultIndex).sourceIndex;
+                currentGroupResults(localResultIndex).processingParameters = committedParameters(resultStateIndex);
 
                 if isImageProcessed(resultStateIndex)
-                    currentGroupResults(localResultIndex).pixelCoordinates = ...
-                        committedCoordinates{resultStateIndex};
-                    currentGroupResults(localResultIndex).segmentationMask = ...
-                        committedMasks{resultStateIndex};
-                    currentGroupResults(localResultIndex).segmentationAreaMask = ...
-                        committedSegmentationAreaMasks{resultStateIndex};
-                    currentGroupResults(localResultIndex).usesCustomSegmentationArea = ...
-                        committedUsesCustomSegmentationArea(resultStateIndex);
-                    currentGroupResults(localResultIndex).status = 'processed';
+                    currentGroupResults(localResultIndex).pixelCoordinates           = committedCoordinates{resultStateIndex};
+                    currentGroupResults(localResultIndex).segmentationMask           = committedMasks{resultStateIndex};
+                    currentGroupResults(localResultIndex).segmentationAreaMask       = committedSegmentationAreaMasks{resultStateIndex};
+                    currentGroupResults(localResultIndex).usesCustomSegmentationArea = committedUsesCustomSegmentationArea(resultStateIndex);
+                    currentGroupResults(localResultIndex).status                     = 'processed';
                 else
                     % Correctly sized default masks preserve array conventions
                     % while status distinguishes work that was not accepted.
-                    currentGroupResults(localResultIndex).pixelCoordinates = ...
-                        zeros(0, 2);
-                    currentGroupResults(localResultIndex).segmentationMask = ...
-                        false(displayedImageSize);
-                    currentGroupResults(localResultIndex).segmentationAreaMask = ...
-                        true(displayedImageSize);
-                    currentGroupResults(localResultIndex).usesCustomSegmentationArea = ...
-                        false;
-                    currentGroupResults(localResultIndex).status = 'unprocessed';
+                    currentGroupResults(localResultIndex).pixelCoordinates           = zeros(0, 2);
+                    currentGroupResults(localResultIndex).segmentationMask           = false(displayedImageSize);
+                    currentGroupResults(localResultIndex).segmentationAreaMask       = true(displayedImageSize);
+                    currentGroupResults(localResultIndex).usesCustomSegmentationArea = false;
+                    currentGroupResults(localResultIndex).status                     = 'unprocessed';
                 end
             end
             builtResults(resultGroupIndex).data = currentGroupResults;
@@ -1920,28 +1775,18 @@ end
 
         % Keep the axes alive until drawfreehand returns or is cancelled.
         if isDrawingSegmentationArea
-            uialert(sourceFigure, ...
-                'Finish or cancel the freehand area before closing the tool.', ...
-                'Area drawing in progress', ...
-                'Icon', 'warning');
+            uialert(sourceFigure, 'Finish or cancel the freehand area before closing the tool.', 'Area drawing in progress', 'Icon', 'warning');
             return;
         end
 
         if isApplyingParameters
-            uialert(sourceFigure, ...
-                'Wait for the parameter update to finish.', ...
-                'Applying parameters', ...
-                'Icon', 'warning');
+            uialert(sourceFigure, 'Wait for the parameter update to finish.', 'Applying parameters', 'Icon', 'warning');
             return;
         end
 
-        hasWorkToProtect = hasUnexportedCommittedChanges || ...
-            currentImageHasUserEdits;
+        hasWorkToProtect = hasUnexportedCommittedChanges || currentImageHasUserEdits;
         if hasWorkToProtect
-            confirmation = uiconfirm(sourceFigure, ...
-                ['Some segmentation work has not been exported. ' ...
-                    'Closing now will discard those changes.'], ...
-                'Discard unexported changes?', ...
+            confirmation = uiconfirm(sourceFigure, 'Some segmentation work has not been exported. Closing now will discard those changes.', 'Discard unexported changes?', ...
                 'Options', {'Discard changes', 'Cancel'}, ...
                 'DefaultOption', 2, ...
                 'CancelOption', 2, ...
@@ -1977,76 +1822,61 @@ function validateBoneSegmentationInputs(ultrasoundSequence, outputDirectory)
 %   None. The function returns silently for valid inputs and throws otherwise.
 
 % Require at least one outer group before checking the grouped-only contract.
-validateattributes(ultrasoundSequence, {'struct'}, ...
-    {'vector', 'nonempty'}, mfilename, 'ultrasoundSequence');
+validateattributes(ultrasoundSequence, {'struct'}, {'vector', 'nonempty'}, mfilename, 'ultrasoundSequence');
 
 requiredGroupFields = {'name', 'bone', 'path', 'data'};
 if ~all(isfield(ultrasoundSequence, requiredGroupFields))
-    error('launchBoneSegmentationTools:MissingGroupFields', ...
-        ['ultrasoundSequence must contain source-directory groups with name, ' ...
-        'bone, path, and data fields. Flat sequence input is unsupported.']);
+    error('launchBoneSegmentationTools:MissingGroupFields', 'ultrasoundSequence must contain source-directory groups with name, bone, path, and data fields. Flat sequence input is unsupported.');
 end
 
-requiredPlaneFields = { ...
-    'image', 'nRows', 'nCols', 'W', 'H', 'bone', 'snapshotName'};
-requiredDataFields = {'sourceIndex', 'plane'};
+requiredPlaneFields = {'image', 'nRows', 'nCols', 'W', 'H', 'bone', 'snapshotName'};
+requiredDataFields  = {'sourceIndex', 'plane'};
 totalImageCount = 0;
 for groupIndex = 1:numel(ultrasoundSequence)
     currentGroup = ultrasoundSequence(groupIndex);
 
     % Tab labels and grouped output metadata require scalar text values.
+    % Accept a character row vector (or '') or exactly one string.
     metadataValues = {currentGroup.name, currentGroup.bone, currentGroup.path};
     for metadataIndex = 1:numel(metadataValues)
         currentMetadata = metadataValues{metadataIndex};
-        isTextScalar = (ischar(currentMetadata) && ...
-            (isrow(currentMetadata) || isempty(currentMetadata))) || ...
-            (isstring(currentMetadata) && isscalar(currentMetadata));
+        isCharText   = ischar(currentMetadata) && (isrow(currentMetadata) || isempty(currentMetadata));
+        isStringText = isstring(currentMetadata) && isscalar(currentMetadata);
+        isTextScalar = isCharText || isStringText;
         if ~isTextScalar
-            error('launchBoneSegmentationTools:InvalidGroupMetadata', ...
-                'Group %d name, bone, and path must be text scalars.', groupIndex);
+            error('launchBoneSegmentationTools:InvalidGroupMetadata', 'Group %d name, bone, and path must be text scalars.', groupIndex);
         end
     end
-    if strlength(string(currentGroup.name)) == 0 || ...
-            strlength(string(currentGroup.bone)) == 0
-        error('launchBoneSegmentationTools:EmptyGroupMetadata', ...
-            'Group %d name and bone must not be empty.', groupIndex);
+    if strlength(string(currentGroup.name)) == 0 || strlength(string(currentGroup.bone)) == 0
+        error('launchBoneSegmentationTools:EmptyGroupMetadata', 'Group %d name and bone must not be empty.', groupIndex);
     end
 
+    % The data field holds the group's records. An empty group is allowed.
     currentGroupData = currentGroup.data;
-    if ~isstruct(currentGroupData) || ...
-            (~isempty(currentGroupData) && ~isvector(currentGroupData))
-        error('launchBoneSegmentationTools:InvalidGroupData', ...
-            'ultrasoundSequence(%d).data must be a struct vector.', groupIndex);
+    if ~isstruct(currentGroupData) || (~isempty(currentGroupData) && ~isvector(currentGroupData))
+        error('launchBoneSegmentationTools:InvalidGroupData', 'ultrasoundSequence(%d).data must be a struct vector.', groupIndex);
     end
     if isempty(currentGroupData)
         continue;
     end
     if ~all(isfield(currentGroupData, requiredDataFields))
-        error('launchBoneSegmentationTools:MissingDataFields', ...
-            ['Every record in ultrasoundSequence(%d).data must contain ' ...
-            'sourceIndex and plane.'], groupIndex);
+        error('launchBoneSegmentationTools:MissingDataFields', 'Every record in ultrasoundSequence(%d).data must contain sourceIndex and plane.', groupIndex);
     end
 
+    % Check every record of this group.
     totalImageCount = totalImageCount + numel(currentGroupData);
     groupSourceIndices = zeros(1, numel(currentGroupData));
     for localImageIndex = 1:numel(currentGroupData)
         currentRecord = currentGroupData(localImageIndex);
         sourceIndex = currentRecord.sourceIndex;
-        if ~isnumeric(sourceIndex) || ~isscalar(sourceIndex) || ...
-                ~isreal(sourceIndex) || ~isfinite(sourceIndex)
-            error('launchBoneSegmentationTools:InvalidSourceIndex', ...
-                ['sourceIndex at group %d, local position %d must be a ' ...
-                'finite numeric scalar.'], groupIndex, localImageIndex);
+        if ~isnumeric(sourceIndex) || ~isscalar(sourceIndex) || ~isreal(sourceIndex) || ~isfinite(sourceIndex)
+            error('launchBoneSegmentationTools:InvalidSourceIndex', 'sourceIndex at group %d, local position %d must be a finite numeric scalar.', groupIndex, localImageIndex);
         end
         groupSourceIndices(localImageIndex) = double(sourceIndex);
 
         currentPlane = currentRecord.plane;
-        if ~isstruct(currentPlane) || ~isscalar(currentPlane) || ...
-                ~all(isfield(currentPlane, requiredPlaneFields))
-            error('launchBoneSegmentationTools:InvalidPlane', ...
-                ['plane at group %d, local position %d must contain image, ' ...
-                'nRows, nCols, W, H, bone, and snapshotName fields.'], ...
-                groupIndex, localImageIndex);
+        if ~isstruct(currentPlane) || ~isscalar(currentPlane) || ~all(isfield(currentPlane, requiredPlaneFields))
+            error('launchBoneSegmentationTools:InvalidPlane', 'plane at group %d, local position %d must contain image, nRows, nCols, W, H, bone, and snapshotName fields.', groupIndex, localImageIndex);
         end
 
         % Require scalar text before comparing record metadata with the outer
@@ -2055,86 +1885,57 @@ for groupIndex = 1:numel(ultrasoundSequence)
         planeMetadataValues = {currentPlane.bone, currentPlane.snapshotName};
         for planeMetadataIndex = 1:numel(planeMetadataValues)
             currentPlaneMetadata = planeMetadataValues{planeMetadataIndex};
-            isPlaneTextScalar = (ischar(currentPlaneMetadata) && ...
-                (isrow(currentPlaneMetadata) || isempty(currentPlaneMetadata))) || ...
-                (isstring(currentPlaneMetadata) && ...
-                isscalar(currentPlaneMetadata));
+            isPlaneCharText   = ischar(currentPlaneMetadata) && (isrow(currentPlaneMetadata) || isempty(currentPlaneMetadata));
+            isPlaneStringText = isstring(currentPlaneMetadata) && isscalar(currentPlaneMetadata);
+            isPlaneTextScalar = isPlaneCharText || isPlaneStringText;
             if ~isPlaneTextScalar
-                error('launchBoneSegmentationTools:InvalidPlaneMetadata', ...
-                    ['plane.bone and plane.snapshotName at group %d, local ' ...
-                    'position %d must be text scalars.'], ...
-                    groupIndex, localImageIndex);
+                error('launchBoneSegmentationTools:InvalidPlaneMetadata', 'plane.bone and plane.snapshotName at group %d, local position %d must be text scalars.', groupIndex, localImageIndex);
             end
         end
-        if string(currentPlane.bone) ~= string(currentGroup.bone) || ...
-                string(currentPlane.snapshotName) ~= string(currentGroup.name)
-            error('launchBoneSegmentationTools:PlaneGroupMetadataMismatch', ...
-                ['plane metadata at group %d, local position %d does not ' ...
-                'match its owning source-directory group.'], ...
-                groupIndex, localImageIndex);
+        if string(currentPlane.bone) ~= string(currentGroup.bone) || string(currentPlane.snapshotName) ~= string(currentGroup.name)
+            error('launchBoneSegmentationTools:PlaneGroupMetadataMismatch', 'plane metadata at group %d, local position %d does not match its owning source-directory group.', groupIndex, localImageIndex);
         end
 
         % Physical dimensions label the displayed image axes in millimeters.
-        if ~isnumeric(currentPlane.W) || ~isscalar(currentPlane.W) || ...
-                ~isreal(currentPlane.W) || ~isfinite(currentPlane.W) || ...
-                currentPlane.W <= 0 || ...
-                ~isnumeric(currentPlane.H) || ~isscalar(currentPlane.H) || ...
-                ~isreal(currentPlane.H) || ~isfinite(currentPlane.H) || ...
-                currentPlane.H <= 0
-            error('launchBoneSegmentationTools:InvalidPhysicalImageSize', ...
-                ['plane.W and plane.H at group %d, local position %d must ' ...
-                'be positive finite numeric scalars in millimeters.'], ...
-                groupIndex, localImageIndex);
+        % Line 1 checks W, line 2 checks H.
+        if ~isnumeric(currentPlane.W) || ~isscalar(currentPlane.W) || ~isreal(currentPlane.W) || ~isfinite(currentPlane.W) || currentPlane.W <= 0 || ...
+                ~isnumeric(currentPlane.H) || ~isscalar(currentPlane.H) || ~isreal(currentPlane.H) || ~isfinite(currentPlane.H) || currentPlane.H <= 0
+            error('launchBoneSegmentationTools:InvalidPhysicalImageSize', 'plane.W and plane.H at group %d, local position %d must be positive finite numeric scalars in millimeters.', groupIndex, localImageIndex);
         end
 
+        % The image must be a real, finite 2D array with values from 0 to 255.
         currentImage = currentPlane.image;
-        if ~isnumeric(currentImage) || ~ismatrix(currentImage) || ...
-                isempty(currentImage) || ~isreal(currentImage) || ...
+        if ~isnumeric(currentImage) || ~ismatrix(currentImage) || isempty(currentImage) || ~isreal(currentImage) || ...
                 any(~isfinite(double(currentImage(:)))) || ...
                 any(double(currentImage(:)) < 0) || ...
                 any(double(currentImage(:)) > 255)
-            error('launchBoneSegmentationTools:InvalidImage', ...
-                ['plane.image at group %d, local position %d must be a ' ...
-                'non-empty finite 2D numeric image from 0 through 255.'], ...
-                groupIndex, localImageIndex);
+            error('launchBoneSegmentationTools:InvalidImage', 'plane.image at group %d, local position %d must be a non-empty finite 2D numeric image from 0 through 255.', groupIndex, localImageIndex);
         end
 
         % Stored packets use [width, height], while the segmentation display
         % uses the transposed [nRows, nCols] image.
+        % Line 1 checks nRows, line 2 checks nCols.
         displayedImageSize = size(currentImage.');
-        if ~isnumeric(currentPlane.nRows) || ...
-                ~isscalar(currentPlane.nRows) || ...
-                ~isfinite(currentPlane.nRows) || ...
-                currentPlane.nRows ~= displayedImageSize(1) || ...
-                ~isnumeric(currentPlane.nCols) || ...
-                ~isscalar(currentPlane.nCols) || ...
-                ~isfinite(currentPlane.nCols) || ...
-                currentPlane.nCols ~= displayedImageSize(2)
-            error('launchBoneSegmentationTools:ImageSizeMismatch', ...
-                ['plane.nRows and plane.nCols at group %d, local position ' ...
-                '%d must match the size of plane.image transpose.'], ...
-                groupIndex, localImageIndex);
+        if ~isnumeric(currentPlane.nRows) || ~isscalar(currentPlane.nRows) || ~isfinite(currentPlane.nRows) || currentPlane.nRows ~= displayedImageSize(1) || ...
+                ~isnumeric(currentPlane.nCols) || ~isscalar(currentPlane.nCols) || ~isfinite(currentPlane.nCols) || currentPlane.nCols ~= displayedImageSize(2)
+            error('launchBoneSegmentationTools:ImageSizeMismatch', 'plane.nRows and plane.nCols at group %d, local position %d must match the size of plane.image transpose.', groupIndex, localImageIndex);
         end
     end
 
     % sourceIndex is local to a group but must uniquely identify one selected
     % input record inside that directory.
     if numel(unique(groupSourceIndices)) ~= numel(groupSourceIndices)
-        error('launchBoneSegmentationTools:DuplicateGroupSourceIndex', ...
-            'ultrasoundSequence(%d).data contains duplicate sourceIndex values.', ...
-            groupIndex);
+        error('launchBoneSegmentationTools:DuplicateGroupSourceIndex', 'ultrasoundSequence(%d).data contains duplicate sourceIndex values.', groupIndex);
     end
 end
 
 if totalImageCount == 0
-    error('launchBoneSegmentationTools:NoImages', ...
-        'At least one ultrasoundSequence group must contain image data.');
+    error('launchBoneSegmentationTools:NoImages', 'At least one ultrasoundSequence group must contain image data.');
 end
 
 % Fail early when the export dialog would otherwise open at an invalid path.
 if isempty(outputDirectory) || ~isfolder(outputDirectory)
-    error('launchBoneSegmentationTools:OutputDirectoryNotFound', ...
-        'The output directory does not exist: %s', outputDirectory);
+    error('launchBoneSegmentationTools:OutputDirectoryNotFound', 'The output directory does not exist: %s', outputDirectory);
 end
 end
 
@@ -2187,23 +1988,19 @@ function blobQualityStyles = createBlobQualityStyles()
 % Use pale backgrounds so the indicator remains readable without overpowering
 % the row selection highlight or the ultrasound image beside the table.
 notCheckedBackground = [0.95, 0.95, 0.95];
-noBlobsBackground = [0.88, 0.88, 0.88];
-urgentBackground = [0.99, 0.91, 0.90];
-checkBackground = [1.00, 0.96, 0.80];
-goodBackground = [0.90, 0.96, 0.91];
+noBlobsBackground    = [0.88, 0.88, 0.88];
+urgentBackground     = [0.99, 0.91, 0.90];
+checkBackground      = [1.00, 0.96, 0.80];
+goodBackground       = [0.90, 0.96, 0.91];
 
 % Generate each marker in MATLAB. The unchecked marker is hollow so it remains
 % visually different from the filled black marker used for an empty result.
-notCheckedIcon = createBlobQualityDotIcon( ...
-    [0.55, 0.55, 0.55], notCheckedBackground, false);
-noBlobsIcon = createBlobQualityDotIcon( ...
-    [0.05, 0.05, 0.05], noBlobsBackground, true);
-urgentIcon = createBlobQualityDotIcon( ...
-    [0.75, 0.18, 0.16], urgentBackground, true);
-checkIcon = createBlobQualityDotIcon( ...
-    [0.78, 0.56, 0.04], checkBackground, true);
-goodIcon = createBlobQualityDotIcon( ...
-    [0.18, 0.55, 0.28], goodBackground, true);
+% Arguments: marker color, background color, filled (true) or hollow (false).
+notCheckedIcon = createBlobQualityDotIcon([0.55, 0.55, 0.55], notCheckedBackground, false);
+noBlobsIcon    = createBlobQualityDotIcon([0.05, 0.05, 0.05], noBlobsBackground,    true);
+urgentIcon     = createBlobQualityDotIcon([0.75, 0.18, 0.16], urgentBackground,     true);
+checkIcon      = createBlobQualityDotIcon([0.78, 0.56, 0.04], checkBackground,      true);
+goodIcon       = createBlobQualityDotIcon([0.18, 0.55, 0.28], goodBackground,       true);
 
 % Center the readable label while leaving the visual marker at the cell margin.
 blobQualityStyles.notChecked = uistyle( ...
@@ -2244,8 +2041,7 @@ blobQualityStyles.good = uistyle( ...
 end
 
 
-function iconImage = createBlobQualityDotIcon( ...
-        markerColor, backgroundColor, isFilled)
+function iconImage = createBlobQualityDotIcon(markerColor, backgroundColor, isFilled)
 %CREATEBLOBQUALITYDOTICON Draw a small filled or hollow quality marker.
 % This function creates a truecolor icon whose corners match the cell background.
 % It is needed because MATLAB table styles accept in-memory icons and the tool
@@ -2262,19 +2058,16 @@ function iconImage = createBlobQualityDotIcon( ...
 
 % Start with a small square that disappears into the styled cell background.
 iconSize = 11;
-iconImage = repmat(reshape(backgroundColor, 1, 1, 3), ...
-    iconSize, iconSize, 1);
+iconImage = repmat(reshape(backgroundColor, 1, 1, 3), iconSize, iconSize, 1);
 
 % Build a circular pixel mask around the exact center of the odd-sized icon.
 iconCenter = (iconSize + 1) / 2;
 [columnGrid, rowGrid] = meshgrid(1:iconSize, 1:iconSize);
-distanceFromCenter = hypot( ...
-    rowGrid - iconCenter, columnGrid - iconCenter);
+distanceFromCenter = hypot(rowGrid - iconCenter, columnGrid - iconCenter);
 if isFilled
     markerMask = distanceFromCenter <= 3.5;
 else
-    markerMask = distanceFromCenter >= 2.5 & ...
-        distanceFromCenter <= 3.5;
+    markerMask = distanceFromCenter >= 2.5 & distanceFromCenter <= 3.5;
 end
 
 % Write each RGB channel through the same circular mask.
@@ -2312,8 +2105,8 @@ end
 
 % Resolve the column from its stable variable name rather than a hard-coded
 % number, which keeps styling safe if metadata columns are rearranged later.
-qualityColumnIndex = find(strcmp( ...
-    currentTableData.Properties.VariableNames, 'BlobQuality'), 1);
+% qualityLabels and stylesInLabelOrder are matched by position.
+qualityColumnIndex = find(strcmp(currentTableData.Properties.VariableNames, 'BlobQuality'), 1);
 qualityLabels = ["None", "No blobs", "Bad", "Fair", "Good"];
 stylesInLabelOrder = { ...
     blobQualityStyles.notChecked, ...
@@ -2326,15 +2119,13 @@ displayedQualityValues = string(currentTableData.BlobQuality);
 % Add one style target per populated quality group instead of one object per
 % cell, which keeps refreshes fast for sequences containing hundreds of images.
 for qualityIndex = 1:numel(qualityLabels)
-    matchingRows = find( ...
-        displayedQualityValues == qualityLabels(qualityIndex));
+    matchingRows = find(displayedQualityValues == qualityLabels(qualityIndex));
     if isempty(matchingRows)
         continue;
     end
-    matchingCells = [matchingRows, ...
-        repmat(qualityColumnIndex, numel(matchingRows), 1)];
-    addStyle(sequenceTable, stylesInLabelOrder{qualityIndex}, ...
-        'cell', matchingCells);
+    % Each target cell is one [row, column] pair in the quality column.
+    matchingCells = [matchingRows, repmat(qualityColumnIndex, numel(matchingRows), 1)];
+    addStyle(sequenceTable, stylesInLabelOrder{qualityIndex}, 'cell', matchingCells);
 end
 end
 
@@ -2351,6 +2142,7 @@ function parameters = createDefaultProcessingParameters(storedImage)
 % Output:
 %   parameters  : Scalar struct containing every processing control value.
 
+% The threshold of 0 is a placeholder; it is replaced just below.
 parameters = struct( ...
     'brightness', 0, ...
     'contrast', 1, ...
@@ -2362,14 +2154,12 @@ parameters = struct( ...
 
 % Calculate the threshold from the correctly oriented neutral image.
 displayedImage = storedImage.';
-preprocessedImage = applyBrightnessAndContrast( ...
-    displayedImage, parameters.brightness, parameters.contrast);
+preprocessedImage = applyBrightnessAndContrast(displayedImage, parameters.brightness, parameters.contrast);
 parameters.threshold = calculateAutomaticThreshold(preprocessedImage);
 end
 
 
-function [preprocessedImage, segmentationMask, pixelCoordinates] = ...
-        applyBoneSegmentationPipeline(storedImage, parameters)
+function [preprocessedImage, segmentationMask, pixelCoordinates] = applyBoneSegmentationPipeline(storedImage, parameters)
 %APPLYBONESEGMENTATIONPIPELINE Run the complete mock-up image pipeline.
 % This function converts one stored packet into a display image, applies global
 % thresholding and fixed-order morphology, and returns boundary coordinates for
@@ -2388,8 +2178,7 @@ function [preprocessedImage, segmentationMask, pixelCoordinates] = ...
 % Transpose once so every later mask and coordinate uses MATLAB image row/column
 % conventions rather than the acquisition packet's [width, height] storage.
 displayedImage = storedImage.';
-preprocessedImage = applyBrightnessAndContrast( ...
-    displayedImage, parameters.brightness, parameters.contrast);
+preprocessedImage = applyBrightnessAndContrast(displayedImage, parameters.brightness, parameters.contrast);
 
 % Keep pixels at or above the global uint8 threshold.
 segmentationMask = preprocessedImage >= parameters.threshold;
@@ -2410,8 +2199,7 @@ segmentationMask = imfill(segmentationMask, 'holes');
 
 % Treat zero as a documented no-op and otherwise remove eight-connected regions.
 if parameters.minimumRegionArea > 0
-    segmentationMask = bwareaopen( ...
-        segmentationMask, parameters.minimumRegionArea, 8);
+    segmentationMask = bwareaopen(segmentationMask, parameters.minimumRegionArea, 8);
 end
 
 % Boundary pixels are the primary segmentation result requested for downstream use.
@@ -2421,8 +2209,7 @@ pixelCoordinates = [boundaryRows, boundaryColumns];
 end
 
 
-function preprocessedImage = applyBrightnessAndContrast( ...
-        displayedImage, brightness, contrast)
+function preprocessedImage = applyBrightnessAndContrast(displayedImage, brightness, contrast)
 %APPLYBRIGHTNESSANDCONTRAST Adjust uint8-like ultrasound intensities.
 % This function applies the agreed offset-and-scale model around mid-gray and
 % clamps the result so display and threshold values remain in the 0-255 range.
@@ -2435,9 +2222,8 @@ function preprocessedImage = applyBrightnessAndContrast( ...
 % Output:
 %   preprocessedImage : Rounded and clamped uint8 adjusted image.
 
-adjustedImage = ...
-    (double(displayedImage) - 127.5) .* double(contrast) + ...
-    127.5 + double(brightness);
+% Scale around mid-gray (127.5), shift by the brightness, then clamp to 0-255.
+adjustedImage = (double(displayedImage) - 127.5) .* double(contrast) + 127.5 + double(brightness);
 adjustedImage = min(max(round(adjustedImage), 0), 255);
 preprocessedImage = uint8(adjustedImage);
 end
