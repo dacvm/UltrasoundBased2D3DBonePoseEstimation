@@ -1,5 +1,6 @@
 ﻿data/*
 !data/processed/
+!data/PlusDeviceSet_fCal_Epiphan_NDIPolaris_UTNML__20261118_134915.xml
 output/*
 literatures/**/*.pdf
 literatures/**/tmp/
