@@ -4,7 +4,7 @@
     "ctPostProcessedFileName": "kneephantom_bones_and_bonepins.mat"
   },
   "output": {
-    "boneLandmarkOutputPath": "../outputs/boneLandmarks"
+    "boneLandmarkOutputPath": "../../../data/processed/999999-002-NIKO/bonePreRegistration/boneLandmarks"
   },
   "parameters": {
     "kneeSide": "left",

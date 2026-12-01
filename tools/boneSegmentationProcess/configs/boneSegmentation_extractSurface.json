@@ -8,6 +8,6 @@
     "configurationFileName": "boneSurfaceExtraction.json"
   },
   "output": {
-    "boneSurfaceOutputPath": "../outputs"
+    "boneSurfaceOutputPath": "../../../data/processed/2026-11-19-phantomRadboudumc/measurement_05/boneSegmentationProcess"
   }
 }

@@ -7,6 +7,6 @@
   },
   "output": {
     "saveResult": true,
-    "boneSurface3DOutputPath": "../outputs"
+    "boneSurface3DOutputPath": "../../../data/processed/2026-11-19-phantomRadboudumc/measurement_05/boneSegmentationProcess"
   }
 }

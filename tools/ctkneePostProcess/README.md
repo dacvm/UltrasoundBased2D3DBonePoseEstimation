@@ -4,7 +4,7 @@
 
 This MATLAB project preprocesses CT-derived 3D meshes from a cadaver-leg or knee-phantom experiment. It estimates the centers of optical markers, defines the rigid bodies attached to the femur and tibia bone pins, loads the anatomical coordinate systems (ACS), stores the results in MATLAB structures, and displays all geometry and coordinate systems in the CT coordinate frame.
 
-The recommended entry point is `build_ct_knee_reference_model.m`. It reads the input paths and filenames from `tools/ctkneePostProcess/configs/preprocess_markerstls_config.local.json` (your local copy of the tracked `preprocess_markerstls_config.json` template) and exports a MAT file, MATLAB FIG file, and PNG image to `tools/ctkneePostProcess/outputs/` by default. `preprocess_markerstls.m` is the older script with paths configured directly in the MATLAB file.
+The recommended entry point is `build_ct_knee_reference_model.m`. It reads the input paths and filenames from `tools/ctkneePostProcess/configs/preprocess_markerstls_config.local.json` (your local copy of the tracked `preprocess_markerstls_config.json` template) and exports a MAT file, MATLAB FIG file, and PNG image to `data/processed/999999-002-NIKO/ctkneePostProcess/` by default. `preprocess_markerstls.m` is the older script with paths configured directly in the MATLAB file.
 
 ## Experiment setup
 
@@ -97,7 +97,7 @@ This definition must be identical in the user's motion-capture system. The marke
    run('tools/ctkneePostProcess/build_ct_knee_reference_model.m')
    ```
 
-3. Inspect the generated MAT, FIG, and PNG files in `tools/ctkneePostProcess/outputs/`. Relative paths in the JSON are resolved from `tools/ctkneePostProcess/configs/`; therefore, the default `../outputs` setting selects the tool-local output folder.
+3. Inspect the generated MAT, FIG, and PNG files in `data/processed/999999-002-NIKO/ctkneePostProcess/`. Relative paths in the JSON are resolved from `tools/ctkneePostProcess/configs/`; therefore, the default `../../../data/processed/999999-002-NIKO/ctkneePostProcess` setting selects the processed-data folder of this CT.
 
 The scripts add the `functions` directory and its subdirectories to the MATLAB path automatically. The workflow uses `stlread` and base MATLAB for the sphere fits.
 
@@ -111,7 +111,7 @@ Changing the marker centroids also changes `T_pin_CT`. Keep earlier MAT files (f
 
 ## Output MAT-file structure
 
-When `output.save_result` is `true`, the script writes a MATLAB v7.3 MAT-file to the configured `output.directory`. The FIG and PNG files are always written. With the supplied configuration, the output is `tools/ctkneePostProcess/outputs/kneephantom_bones_and_bonepins.mat`; the filename comes from `output.base_name`.
+When `output.save_result` is `true`, the script writes a MATLAB v7.3 MAT-file to the configured `output.directory`. The FIG and PNG files are always written. With the supplied configuration, the output is `data/processed/999999-002-NIKO/ctkneePostProcess/kneephantom_bones_and_bonepins.mat`; the filename comes from `output.base_name`.
 
 The MAT-file contains two struct arrays:
 

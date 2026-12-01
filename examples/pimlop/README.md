@@ -38,10 +38,10 @@ These two scripts are the original development notebooks. They go through each c
 
 It is kept in git on purpose, even though it is a generated file:
 
-- The recordings and tool outputs it is made from (`data/` and `tools/**/outputs/`) are not in git. Without this file, someone who only cloned the repository could not run the demos.
+- It lets the demos run right after a clone, without preparing the optimization data first.
 - It is not an optimization result. It is a fixed demo input, like a test fixture, so it lives here and not in `output/` (which git ignores).
 
-To refresh it, run [`makePIMLOPDemoSetup.m`](makePIMLOPDemoSetup.m). It prepares the data from `config/optconfig_oneSweep_PIMLOP.json` exactly as an optimization does, and needs the local input files listed there. Refresh it after a change to `prepareBonePoseOptimizationInputs`, or when the demos should use newer recordings.
+To refresh it, run [`makePIMLOPDemoSetup.m`](makePIMLOPDemoSetup.m). It prepares the data from `config/optconfig_oneSweep_PIMLOP.json` exactly as an optimization does, and needs the processed input files listed there (in `data/processed/`). Refresh it after a change to `prepareBonePoseOptimizationInputs`, or when the demos should use newer recordings.
 
 ## Tests
 

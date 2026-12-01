@@ -5,9 +5,9 @@ MATLAB project: estimate 3D bone pose by registering CT bone meshes to tracked 2
 ## Core rules
 - Write everything in MATLAB, including one-off helpers in `tools/` and `devs/`. No Python.
 - Never modify `functions/external/` (third-party code, used as-is).
-- Never modify or delete files in `data/` (source recordings, calibrations, meshes).
+- Never modify or delete files in `data/` (calibrations), except `data/processed/`, which the `tools/` write. Raw recordings and CT data live outside the project and are never copied in.
 - Never use any `legacy/` folder (e.g. `functions/bonePoseOptimization/costModels/legacy/`, `config/legacy/`) in active code. They hold retired code and configs kept only for reference.
-- Write generated results only to `output/`; don't edit them by hand.
+- `tools/` write their results to `data/processed/` (tracked in git, so other machines get them with `git pull`): CT-derived files under `data/processed/<CT id>/<tool>/`, measurement-derived files under `data/processed/<session>/<measurement>/<tool>/`. All other generated results go to `output/`. Don't edit generated files by hand.
 
 ## Setup and verification
 - MATLAB version: `R2024b`.
@@ -18,7 +18,7 @@ MATLAB project: estimate 3D bone pose by registering CT bone meshes to tracked 2
   ```
   matlab -batch "addpath(genpath('functions')); assertSuccess(runtests('functions/bonePoseOptimization/tests'))"
   ```
-- Tests depend on local files in `data/` and `config/` (not in git). If they are missing, say so instead of faking data.
+- Tests depend on the tool results that the `config/` templates point to, and on local files in `config/` (not in git). If they are missing, say so instead of faking data.
 - A change is done when the tests pass and any affected `main_*.m` or `examples/` script runs without error.
 
 ## Code style

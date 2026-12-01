@@ -22,7 +22,7 @@
   },
   "output": {
     "save_result": true,
-    "directory": "../outputs",
+    "directory": "../../../data/processed/999999-002-NIKO/ctkneePostProcess",
     "base_name": "kneephantom_bones_and_bonepins"
   }
 }

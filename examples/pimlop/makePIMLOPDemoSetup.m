@@ -5,10 +5,9 @@
 %   preparing the data itself. That file is a saved copy of the prepared
 %   optimization data (the "data" struct that the optimizer and the cost
 %   functions receive). It is kept in git on purpose:
-%     - The recordings and tool outputs it is made from (data/ and
-%       tools/**/outputs/) are not in git, so a user who only cloned the
-%       repository could not prepare anything. With this file the demos
-%       still run.
+%     - Preparing the data needs the raw recordings and CT data, which live
+%       outside the project and are not in git. With this file the demos
+%       run without preparing anything, right after a clone.
 %     - It is not an optimization result. It is a fixed demo input, like a
 %       test fixture, and only changes when this script is run again. That
 %       is why it lives here and not in output/ (which git ignores).
