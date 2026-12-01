@@ -6,10 +6,10 @@
   },
   "input": {
     "bone": "T",
-    "validSnapshotsMatFile": "tools/ultrasoundSpatialProcessing/outputs/validSnapshots_20261130_124456.mat",
-    "boneSurfaceMatFile": "tools/boneSegmentationProcess/outputs/boneSurface_20261130_134311.mat",
-    "ctPostProcessedMatFile": "tools/ctkneePostProcess/outputs/kneephantom_bones_and_bonepins_lsq.mat",
-    "coarseRegistrationMatFile": "tools/bonePreRegistration/outputs/coarseRegistration_20261130_134855.mat"
+    "validSnapshotsMatFile": "data/processed/2026-11-19-phantomRadboudumc/measurement_05/ultrasoundSpatialProcessing/validSnapshots_20261201_162113.mat",
+    "boneSurfaceMatFile": "data/processed/2026-11-19-phantomRadboudumc/measurement_05/boneSegmentationProcess/boneSurface_20261201_163648.mat",
+    "ctPostProcessedMatFile": "data/processed/999999-002-NIKO/ctkneePostProcess/kneephantom_bones_and_bonepins_lsq.mat",
+    "coarseRegistrationMatFile": "data/processed/2026-11-19-phantomRadboudumc/measurement_05/bonePreRegistration/coarseRegistration_20261201_163924.mat"
   },
   "intersection": {
     "normalFacingToleranceDeg": 30
