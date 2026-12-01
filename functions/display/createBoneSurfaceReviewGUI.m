@@ -1,7 +1,4 @@
-function reviewFigure = createBoneSurfaceReviewGUI( ...
-        surfaceResults, segmentationResults, ultrasoundSequence, ...
-        extractionOptions, configurationFilePath, extractionMetadata, ...
-        outputDirectory)
+function reviewFigure = createBoneSurfaceReviewGUI(surfaceResults, segmentationResults, ultrasoundSequence, extractionOptions, configurationFilePath, extractionMetadata, outputDirectory)
 %CREATEBONESURFACEREVIEWGUI Open an interactive bone-surface review window.
 % The GUI keeps each source directory in its own sortable table tab. Selecting
 % a row redraws only its matching ultrasound image, segmentation, and extracted
@@ -20,78 +17,76 @@ function reviewFigure = createBoneSurfaceReviewGUI( ...
 %
 % Outputs:
 %   reviewFigure          : Handle to the non-blocking review uifigure.
+%
+% Code layout (read top to bottom):
+%   1. Align the three grouped inputs into flat arrays and check the options.
+%   2. Build one table of results per source-directory group.
+%   3. Create the three-column UI: tables | image | read-only parameters.
+%   4. Select the first result and attach the navigation callbacks.
+%   5. Nested callbacks: they share the variables above (the UI state).
+%   6. Local helper functions at the end of the file (no shared state).
 
 % Align all grouped inputs once. The renderer can then reuse compact flat arrays
 % while tabs retain the public group/local identity and tolerate reordered input.
-[flatSurfaceResults, flatSegmentationResults, flatUltrasoundSequence, ...
-    groupMetadata, stateIndicesByGroup] = ...
-    normalizeGroupedReviewInputs( ...
-        surfaceResults, segmentationResults, ultrasoundSequence);
-numberOfGroups = numel(groupMetadata);
-numberOfResultsByGroup = cellfun(@numel, stateIndicesByGroup);
-numberOfResults = sum(numberOfResultsByGroup);
+%   stateIndicesByGroup{g} : flat indices of the results in group g
+[flatSurfaceResults, flatSegmentationResults, flatUltrasoundSequence, groupMetadata, stateIndicesByGroup] = normalizeGroupedReviewInputs(surfaceResults, segmentationResults, ultrasoundSequence);
+numberOfGroups          = numel(groupMetadata);
+numberOfResultsByGroup  = cellfun(@numel, stateIndicesByGroup);
+numberOfResults         = sum(numberOfResultsByGroup);
 firstNonemptyGroupIndex = find(numberOfResultsByGroup > 0, 1);
 
 % Reject malformed configuration inputs before creating a partial figure.
 if ~isstruct(extractionOptions) || ~isscalar(extractionOptions)
-    error('createBoneSurfaceReviewGUI:InvalidOptions', ...
-        'extractionOptions must be a scalar struct decoded from JSON.');
+    error('createBoneSurfaceReviewGUI:InvalidOptions', 'extractionOptions must be a scalar struct decoded from JSON.');
 end
-if ~(ischar(configurationFilePath) || ...
-        (isstring(configurationFilePath) && isscalar(configurationFilePath)))
-    error('createBoneSurfaceReviewGUI:InvalidConfigurationPath', ...
-        'configurationFilePath must be a character vector or string scalar.');
+if ~(ischar(configurationFilePath) || (isstring(configurationFilePath) && isscalar(configurationFilePath)))
+    error('createBoneSurfaceReviewGUI:InvalidConfigurationPath', 'configurationFilePath must be a character vector or string scalar.');
 end
 if ~isstruct(extractionMetadata) || ~isscalar(extractionMetadata)
-    error('createBoneSurfaceReviewGUI:InvalidExtractionMetadata', ...
-        'extractionMetadata must be a scalar provenance struct.');
+    error('createBoneSurfaceReviewGUI:InvalidExtractionMetadata', 'extractionMetadata must be a scalar provenance struct.');
 end
-if ~(ischar(outputDirectory) || ...
-        (isstring(outputDirectory) && isscalar(outputDirectory)))
-    error('createBoneSurfaceReviewGUI:InvalidOutputDirectory', ...
-        'outputDirectory must be a character vector or string scalar.');
+if ~(ischar(outputDirectory) || (isstring(outputDirectory) && isscalar(outputDirectory)))
+    error('createBoneSurfaceReviewGUI:InvalidOutputDirectory', 'outputDirectory must be a character vector or string scalar.');
 end
+
+% Normalize the export directory to one character path and make sure it exists.
 outputDirectory = char(string(outputDirectory));
 if ~isfolder(outputDirectory)
-    error('createBoneSurfaceReviewGUI:OutputDirectoryNotFound', ...
-        'The surface export directory was not found: %s', outputDirectory);
+    error('createBoneSurfaceReviewGUI:OutputDirectoryNotFound', 'The surface export directory was not found: %s', outputDirectory);
 end
 
 % Build one table per group. LocalResultIndex remains stable after sorting and
 % maps through stateIndicesByGroup to the aligned internal flat record.
 reviewTableDataByGroup = cell(1, numberOfGroups);
 for groupIndex = 1:numberOfGroups
-    groupStateIndices = stateIndicesByGroup{groupIndex};
+    groupStateIndices    = stateIndicesByGroup{groupIndex};
     numberOfGroupResults = numel(groupStateIndices);
-    localResultIndices = (1:numberOfGroupResults).';
+    localResultIndices   = (1:numberOfGroupResults).';
+
+    % Collect each table column from the group's surface records. An empty
+    % group still needs correctly typed, zero-length columns.
     if numberOfGroupResults > 0
-        groupSurfaceResults = flatSurfaceResults(groupStateIndices);
-        sequencePositions = [groupSurfaceResults.sequencePosition].';
-        sourceIndices = [groupSurfaceResults.sourceIndex].';
-        statusValues = string({groupSurfaceResults.status}).';
-        segmentCounts = [groupSurfaceResults.numberOfSegments].';
-        observedLengthsMm = [groupSurfaceResults.observedLengthMm].';
-        interpolatedLengthsMm = ...
-            [groupSurfaceResults.interpolatedLengthMm].';
-        meanConfidences = [groupSurfaceResults.meanConfidence].';
+        groupSurfaceResults   = flatSurfaceResults(groupStateIndices);
+        sequencePositions     = [groupSurfaceResults.sequencePosition].';
+        sourceIndices         = [groupSurfaceResults.sourceIndex].';
+        statusValues          = string({groupSurfaceResults.status}).';
+        segmentCounts         = [groupSurfaceResults.numberOfSegments].';
+        observedLengthsMm     = [groupSurfaceResults.observedLengthMm].';
+        interpolatedLengthsMm = [groupSurfaceResults.interpolatedLengthMm].';
+        meanConfidences       = [groupSurfaceResults.meanConfidence].';
     else
-        sequencePositions = zeros(0, 1);
-        sourceIndices = zeros(0, 1);
-        statusValues = strings(0, 1);
-        segmentCounts = zeros(0, 1);
-        observedLengthsMm = zeros(0, 1);
+        sequencePositions     = zeros(0, 1);
+        sourceIndices         = zeros(0, 1);
+        statusValues          = strings(0, 1);
+        segmentCounts         = zeros(0, 1);
+        observedLengthsMm     = zeros(0, 1);
         interpolatedLengthsMm = zeros(0, 1);
-        meanConfidences = zeros(0, 1);
+        meanConfidences       = zeros(0, 1);
     end
 
     reviewTableDataByGroup{groupIndex} = table( ...
-        localResultIndices, sequencePositions, sourceIndices, ...
-        statusValues, segmentCounts, observedLengthsMm, ...
-        interpolatedLengthsMm, meanConfidences, ...
-        'VariableNames', { ...
-            'LocalResultIndex', 'SequencePosition', 'SourceIndex', ...
-            'Status', 'Segments', 'ObservedLengthMm', ...
-            'InterpolatedLengthMm', 'MeanConfidence'});
+        localResultIndices, sequencePositions, sourceIndices, statusValues, segmentCounts, observedLengthsMm, interpolatedLengthsMm, meanConfidences, ...
+        'VariableNames', {'LocalResultIndex', 'SequencePosition', 'SourceIndex', 'Status', 'Segments', 'ObservedLengthMm', 'InterpolatedLengthMm', 'MeanConfidence'});
 end
 
 % Flatten the nested JSON hierarchy while retaining the algorithm group. The
@@ -99,6 +94,8 @@ end
 parameterDisplayData = buildProcessingParameterDisplayData(extractionOptions);
 
 %% CREATE THE THREE-COLUMN REVIEW INTERFACE
+% UI constructors below follow one pattern: the parent (and fixed type
+% arguments) on the first line, then one 'Name', value pair per line.
 
 reviewFigure = uifigure( ...
     'Name', 'Bone Surface Extraction Review', ...
@@ -117,28 +114,27 @@ mainGrid = uigridlayout(reviewFigure, [1, 3], ...
 dataPanel = uipanel(mainGrid, ...
     'Title', 'Data Tables by Source Directory', ...
     'Tag', 'bone_surface_review_data_panel');
-dataPanel.Layout.Row = 1;
+dataPanel.Layout.Row    = 1;
 dataPanel.Layout.Column = 1;
-dataGrid = uigridlayout(dataPanel, [1, 1], ...
-    'Padding', [5, 5, 5, 5]);
+dataGrid = uigridlayout(dataPanel, [1, 1], 'Padding', [5, 5, 5, 5]);
 
-resultsTabGroup = uitabgroup(dataGrid, ...
-    'Tag', 'bone_surface_review_tab_group');
-resultTabs = gobjects(1, numberOfGroups);
-resultsTables = gobjects(1, numberOfGroups);
+% Create one tab and one table per group. UserData stores the group index so
+% callbacks know which group a tab or table belongs to.
+resultsTabGroup = uitabgroup(dataGrid, 'Tag', 'bone_surface_review_tab_group');
+resultTabs      = gobjects(1, numberOfGroups);
+resultsTables   = gobjects(1, numberOfGroups);
 for groupIndex = 1:numberOfGroups
     resultTabs(groupIndex) = uitab(resultsTabGroup, ...
         'Title', char(string(groupMetadata(groupIndex).name)), ...
         'Tag', sprintf('bone_surface_review_tab_%d', groupIndex));
     resultTabs(groupIndex).UserData = groupIndex;
-    tabGrid = uigridlayout(resultTabs(groupIndex), [1, 1], ...
-        'Padding', [0, 0, 0, 0]);
+
+    % A one-cell grid makes the table fill its tab when the figure resizes.
+    tabGrid = uigridlayout(resultTabs(groupIndex), [1, 1], 'Padding', [0, 0, 0, 0]);
     currentTableData = reviewTableDataByGroup{groupIndex};
     resultsTables(groupIndex) = uitable(tabGrid, ...
         'Data', currentTableData, ...
-        'ColumnName', { ...
-            '#', 'Sequence', 'Source', 'Status', 'Segments', ...
-            'Observed mm', 'Filled mm', 'Confidence'}, ...
+        'ColumnName', {'#', 'Sequence', 'Source', 'Status', 'Segments', 'Observed mm', 'Filled mm', 'Confidence'}, ...
         'ColumnWidth', {40, 60, 55, 100, 60, 78, 70, 78}, ...
         'ColumnEditable', false(1, width(currentTableData)), ...
         'ColumnSortable', true(1, width(currentTableData)), ...
@@ -158,17 +154,17 @@ end
 imagePanel = uipanel(mainGrid, ...
     'Title', 'Ultrasound Image (Segmentation and Surface)', ...
     'Tag', 'bone_surface_review_image_panel');
-imagePanel.Layout.Row = 1;
+imagePanel.Layout.Row    = 1;
 imagePanel.Layout.Column = 2;
 imageGrid = uigridlayout(imagePanel, [2, 1], ...
     'RowHeight', {'1x', 26}, ...
     'Padding', [5, 5, 5, 5], ...
     'RowSpacing', 2);
 
-imageAxes = uiaxes(imageGrid, ...
-    'Tag', 'bone_surface_review_image_axes');
-imageAxes.Layout.Row = 1;
+imageAxes = uiaxes(imageGrid, 'Tag', 'bone_surface_review_image_axes');
+imageAxes.Layout.Row    = 1;
 imageAxes.Layout.Column = 1;
+
 % Label both directions with physical units because the image and every
 % overlay below are positioned from plane.W and plane.H.
 xlabel(imageAxes, 'Image width (mm)');
@@ -184,7 +180,7 @@ showNormalsCheckbox = uicheckbox(imageGrid, ...
     'Value', true, ...
     'Tag', 'bone_surface_review_show_normals_checkbox', ...
     'ValueChangedFcn', @handleNormalVisibility);
-showNormalsCheckbox.Layout.Row = 2;
+showNormalsCheckbox.Layout.Row    = 2;
 showNormalsCheckbox.Layout.Column = 1;
 
 % The right panel reports exactly the settings supplied from the JSON file.
@@ -192,7 +188,7 @@ showNormalsCheckbox.Layout.Column = 1;
 parameterPanel = uipanel(mainGrid, ...
     'Title', 'Processing Parameters (Read Only)', ...
     'Tag', 'bone_surface_review_parameter_panel');
-parameterPanel.Layout.Row = 1;
+parameterPanel.Layout.Row    = 1;
 parameterPanel.Layout.Column = 3;
 parameterGrid = uigridlayout(parameterPanel, [2, 1], ...
     'RowHeight', {'1x', 38}, ...
@@ -204,7 +200,7 @@ parameterScrollPanel = uipanel(parameterGrid, ...
     'Scrollable', 'on', ...
     'AutoResizeChildren', 'off', ...
     'Tag', 'bone_surface_review_parameter_scroll_panel');
-parameterScrollPanel.Layout.Row = 1;
+parameterScrollPanel.Layout.Row    = 1;
 parameterScrollPanel.Layout.Column = 1;
 
 % Keep the export action outside the scroll area so it remains visible while
@@ -213,13 +209,12 @@ exportButton = uibutton(parameterGrid, 'push', ...
     'Text', 'Export Surface Results', ...
     'Tag', 'bone_surface_review_export_button', ...
     'ButtonPushedFcn', @exportSurfaceResults);
-exportButton.Layout.Row = 2;
+exportButton.Layout.Row    = 2;
 exportButton.Layout.Column = 1;
 
 % Build the grouped controls inside one tall content panel. The outer panel
 % provides vertical scrolling while descriptions use their full wrapped text.
-parameterContentPanel = createProcessingParameterPanels( ...
-    parameterScrollPanel, parameterDisplayData);
+parameterContentPanel = createProcessingParameterPanels(parameterScrollPanel, parameterDisplayData);
 parameterScrollPanel.SizeChangedFcn = @resizeParameterContent;
 
 %% CONNECT TABLE NAVIGATION TO THE SELECTED IMAGE
@@ -236,6 +231,9 @@ drawnow limitrate;
 % result index only after resolving the active group/local composite identity.
 lastSelectedLocalIndexByGroup = zeros(1, numberOfGroups);
 isSynchronizingSelection = false;
+
+% Open on the first non-empty group, or show an empty state if there are no
+% results at all.
 if numberOfResults == 0
     activeGroupIndex = 1;
     resultsTabGroup.SelectedTab = resultTabs(activeGroupIndex);
@@ -245,8 +243,7 @@ else
     lastSelectedLocalIndexByGroup(activeGroupIndex) = 1;
     resultsTabGroup.SelectedTab = resultTabs(activeGroupIndex);
     resultsTables(activeGroupIndex).Selection = 1;
-    renderSelectedResult( ...
-        stateIndicesByGroup{activeGroupIndex}(1), activeGroupIndex, 1);
+    renderSelectedResult(stateIndicesByGroup{activeGroupIndex}(1), activeGroupIndex, 1);
 end
 
 % Register callbacks only after initial selection so setup is not interpreted
@@ -255,6 +252,11 @@ for groupIndex = 1:numberOfGroups
     resultsTables(groupIndex).SelectionChangedFcn = @handleTableSelection;
 end
 resultsTabGroup.SelectionChangedFcn = @handleTabSelection;
+
+%% NESTED CALLBACKS AND HELPERS
+% The functions below are nested: they read and change the variables of
+% createBoneSurfaceReviewGUI directly, which is how the window keeps its
+% state between clicks.
 
     function resizeParameterContent(~, ~)
         %RESIZEPARAMETERCONTENT Fit grouped controls to the narrow viewport.
@@ -267,8 +269,7 @@ resultsTabGroup.SelectionChangedFcn = @handleTabSelection;
         % Outputs:
         %   None. The content panel width is updated in place.
 
-        if ~isvalid(parameterScrollPanel) || ...
-                ~isvalid(parameterContentPanel)
+        if ~isvalid(parameterScrollPanel) || ~isvalid(parameterContentPanel)
             return;
         end
 
@@ -299,20 +300,20 @@ resultsTabGroup.SelectionChangedFcn = @handleTabSelection;
             return;
         end
 
-        localResultIndex = ...
-            lastSelectedLocalIndexByGroup(activeGroupIndex);
-        if localResultIndex < 1 || ...
-                localResultIndex > numberOfResultsByGroup(activeGroupIndex)
+        % Reopen the last visited row of this group, or row 1 on the first visit.
+        localResultIndex = lastSelectedLocalIndexByGroup(activeGroupIndex);
+        if localResultIndex < 1 || localResultIndex > numberOfResultsByGroup(activeGroupIndex)
             localResultIndex = 1;
         end
         lastSelectedLocalIndexByGroup(activeGroupIndex) = localResultIndex;
+
+        % Select the row without letting handleTableSelection react to it.
         isSynchronizingSelection = true;
         resultsTables(activeGroupIndex).Selection = localResultIndex;
         isSynchronizingSelection = false;
-        resultIndex = ...
-            stateIndicesByGroup{activeGroupIndex}(localResultIndex);
-        renderSelectedResult( ...
-            resultIndex, activeGroupIndex, localResultIndex);
+
+        resultIndex = stateIndicesByGroup{activeGroupIndex}(localResultIndex);
+        renderSelectedResult(resultIndex, activeGroupIndex, localResultIndex);
     end
 
     function handleTableSelection(sourceTable, eventData)
@@ -337,14 +338,13 @@ resultsTabGroup.SelectionChangedFcn = @handleTabSelection;
             return;
         end
 
+        % Map (group, local row) to the flat result index, then draw it.
         targetGroupIndex = sourceTable.UserData;
-        localResultIndex = ...
-            currentTableData.LocalResultIndex(selectedDataRow);
+        localResultIndex = currentTableData.LocalResultIndex(selectedDataRow);
         resultIndex = stateIndicesByGroup{targetGroupIndex}(localResultIndex);
         activeGroupIndex = targetGroupIndex;
         lastSelectedLocalIndexByGroup(targetGroupIndex) = localResultIndex;
-        renderSelectedResult( ...
-            resultIndex, targetGroupIndex, localResultIndex);
+        renderSelectedResult(resultIndex, targetGroupIndex, localResultIndex);
     end
 
     function handleNormalVisibility(sourceCheckbox, ~)
@@ -359,8 +359,7 @@ resultsTabGroup.SelectionChangedFcn = @handleTabSelection;
         % Outputs:
         %   None. Existing normal graphics change visibility in place.
 
-        normalOverlays = findall(imageAxes, ...
-            'Tag', 'bone_surface_review_normal_overlay');
+        normalOverlays = findall(imageAxes, 'Tag', 'bone_surface_review_normal_overlay');
         if sourceCheckbox.Value
             set(normalOverlays, 'Visible', 'on');
         else
@@ -381,20 +380,14 @@ resultsTabGroup.SelectionChangedFcn = @handleTabSelection;
 
         % Create the timestamp at the moment of export so the filename describes
         % the user's save action rather than the earlier extraction or GUI launch.
-        exportTimestamp = char(datetime('now', ...
-            'Format', 'yyyyMMdd_HHmmss'));
-        defaultOutputFileName = sprintf( ...
-            'boneSurface_%s.mat', exportTimestamp);
-        defaultOutputFilePath = fullfile( ...
-            outputDirectory, defaultOutputFileName);
+        exportTimestamp       = char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'));
+        defaultOutputFileName = sprintf('boneSurface_%s.mat', exportTimestamp);
+        defaultOutputFilePath = fullfile(outputDirectory, defaultOutputFileName);
 
         % Show the configured output folder as the initial location, while
         % still letting the reviewer change both the folder and filename.
         % Cancelling is a normal choice and must not save or disable Export.
-        [selectedFileName, selectedDirectory] = uiputfile( ...
-            {'*.mat', 'MAT-files (*.mat)'}, ...
-            'Export bone surface results', ...
-            defaultOutputFilePath);
+        [selectedFileName, selectedDirectory] = uiputfile({'*.mat', 'MAT-files (*.mat)'}, 'Export bone surface results', defaultOutputFilePath);
         if isequal(selectedFileName, 0) || isequal(selectedDirectory, 0)
             return;
         end
@@ -403,14 +396,10 @@ resultsTabGroup.SelectionChangedFcn = @handleTabSelection;
         % Save the original grouped input, not the aligned flat arrays used only
         % for fast table navigation and rendering inside this GUI.
         try
-            save(outputFilePath, ...
-                'surfaceResults', 'extractionMetadata', '-v7.3');
+            save(outputFilePath, 'surfaceResults', 'extractionMetadata', '-v7.3');
         catch saveError
-            uialert(reviewFigure, ...
-                sprintf('Could not export the surface results:\n\n%s', ...
-                saveError.message), ...
-                'Export failed', ...
-                'Icon', 'error');
+            alertMessage = sprintf('Could not export the surface results:\n\n%s', saveError.message);
+            uialert(reviewFigure, alertMessage, 'Export failed', 'Icon', 'error');
             return;
         end
 
@@ -418,10 +407,8 @@ resultsTabGroup.SelectionChangedFcn = @handleTabSelection;
         % success to prevent accidental duplicate exports of identical content.
         exportButton.Text = 'Exported';
         exportButton.Enable = 'off';
-        uialert(reviewFigure, ...
-            sprintf('Surface results were saved to:\n\n%s', outputFilePath), ...
-            'Export complete', ...
-            'Icon', 'success');
+        alertMessage = sprintf('Surface results were saved to:\n\n%s', outputFilePath);
+        uialert(reviewFigure, alertMessage, 'Export complete', 'Icon', 'success');
     end
 
     function renderEmptyGroup(groupIndexToRender)
@@ -435,25 +422,24 @@ resultsTabGroup.SelectionChangedFcn = @handleTabSelection;
         % Outputs:
         %   None. The axes and summary are replaced with an empty-group message.
 
-        delete(findall(imageAxes, ...
-            'Tag', 'bone_surface_review_normal_overlay'));
+        % Remove the previous result (including hidden normal arrows).
+        delete(findall(imageAxes, 'Tag', 'bone_surface_review_normal_overlay'));
         cla(imageAxes);
         legend(imageAxes, 'off');
         axis(imageAxes, 'off');
-        text(imageAxes, 0.5, 0.5, sprintf( ...
-            'No bone-surface results are available in "%s".', ...
-            char(string(groupMetadata(groupIndexToRender).name))), ...
+
+        % Show a centered message and a title naming the empty group.
+        emptyGroupName = char(string(groupMetadata(groupIndexToRender).name));
+        emptyGroupMessage = sprintf('No bone-surface results are available in "%s".', emptyGroupName);
+        text(imageAxes, 0.5, 0.5, emptyGroupMessage, ...
             'Units', 'normalized', ...
             'HorizontalAlignment', 'center', ...
             'VerticalAlignment', 'middle', ...
             'Interpreter', 'none');
-        title(imageAxes, sprintf('%s: no result selected.', ...
-            char(string(groupMetadata(groupIndexToRender).name))), ...
-            'Interpreter', 'none');
+        title(imageAxes, sprintf('%s: no result selected.', emptyGroupName), 'Interpreter', 'none');
     end
 
-    function renderSelectedResult( ...
-            resultIndex, groupIndexToRender, localResultIndex)
+    function renderSelectedResult(resultIndex, groupIndexToRender, localResultIndex)
         %RENDERSELECTEDRESULT Draw one image, segmentation, and surface result.
         % Redrawing one shared axes keeps navigation fast and ensures overlays
         % from the previously selected row cannot remain visible.
@@ -466,30 +452,28 @@ resultsTabGroup.SelectionChangedFcn = @handleTabSelection;
         % Outputs:
         %   None. The central axes and summary label are updated in place.
 
-        currentResult = flatSurfaceResults(resultIndex);
-        currentPlane = flatUltrasoundSequence(resultIndex).plane;
+        currentResult  = flatSurfaceResults(resultIndex);
+        currentPlane   = flatUltrasoundSequence(resultIndex).plane;
         displayedImage = currentPlane.image.';
 
         % plane.W and plane.H describe the distances between the first and
         % last pixel centres. Use the same convention as the extraction code
         % so displayed measurements agree with the saved millimetre results.
-        imageWidthMm = double(currentPlane.W);
-        imageHeightMm = double(currentPlane.H);
-        numberOfImageRows = size(displayedImage, 1);
+        imageWidthMm         = double(currentPlane.W);
+        imageHeightMm        = double(currentPlane.H);
+        numberOfImageRows    = size(displayedImage, 1);
         numberOfImageColumns = size(displayedImage, 2);
-        pixelSpacingXYMm = [ ...
-            imageWidthMm / (numberOfImageColumns - 1), ...
-            imageHeightMm / (numberOfImageRows - 1)];
+        pixelSpacingXYMm     = [imageWidthMm / (numberOfImageColumns - 1), imageHeightMm / (numberOfImageRows - 1)];
 
         % Quiver objects use hidden handles so the normal overlay does not
         % pollute legends. Delete them explicitly before CLA to prevent an
         % earlier selection from surviving beneath the newly rendered row.
-        delete(findall(imageAxes, ...
-            'Tag', 'bone_surface_review_normal_overlay'));
+        delete(findall(imageAxes, 'Tag', 'bone_surface_review_normal_overlay'));
         cla(imageAxes);
         axis(imageAxes, 'on');
-        imagesc(imageAxes, ...
-            [0, imageWidthMm], [0, imageHeightMm], displayedImage);
+
+        % Draw the image at its physical size, with row 1 at the top.
+        imagesc(imageAxes, [0, imageWidthMm], [0, imageHeightMm], displayedImage);
         axis(imageAxes, 'image');
         imageAxes.YDir = 'reverse';
         imageAxes.XLim = [0, imageWidthMm];
@@ -500,47 +484,42 @@ resultsTabGroup.SelectionChangedFcn = @handleTabSelection;
         % Normalization already aligned this segmentation record by exact group
         % metadata and group-local sourceIndex.
         segmentationEntry = flatSegmentationResults(resultIndex);
-        segmentationDisplayStatus = plotSegmentationOverlay( ...
-            imageAxes, segmentationEntry, size(displayedImage), ...
-            pixelSpacingXYMm);
+        segmentationDisplayStatus = plotSegmentationOverlay(imageAxes, segmentationEntry, size(displayedImage), pixelSpacingXYMm);
 
+        % Draw the surface, its normals, and the legend on top of the image.
         plotSurfaceResult(imageAxes, currentResult, pixelSpacingXYMm);
-        plotSurfaceNormals(imageAxes, currentResult, pixelSpacingXYMm, ...
-            showNormalsCheckbox.Value);
+        plotSurfaceNormals(imageAxes, currentResult, pixelSpacingXYMm, showNormalsCheckbox.Value);
         createReviewOverlayLegend(imageAxes);
         hold(imageAxes, 'off');
 
-        identityText = sprintf( ...
-            ['%s: %d/%d | Overall %d/%d | sequence %g | ' ...
-            'source %g | %s'], ...
+        % First title line: which record this is. Each argument line below
+        % fills one " | " part of the format.
+        identityText = sprintf('%s: %d/%d | Overall %d/%d | sequence %g | source %g | %s', ...
             char(string(groupMetadata(groupIndexToRender).name)), ...
-            localResultIndex, ...
-            numberOfResultsByGroup(groupIndexToRender), ...
-            resultIndex, numberOfResults, currentResult.sequencePosition, ...
-            currentResult.sourceIndex, currentResult.status);
+            localResultIndex, numberOfResultsByGroup(groupIndexToRender), ...
+            resultIndex, numberOfResults, ...
+            currentResult.sequencePosition, ...
+            currentResult.sourceIndex, ...
+            currentResult.status);
 
         % Place the extraction summary immediately below the record identity.
         % Keeping both lines in the axes title visually groups all information
         % about the selected result instead of separating metrics below the image.
-        extractionSummaryText = sprintf( ...
-            ['Segmentation: %s | Segments: %d | Observed: %.3g mm | ' ...
-             'Interpolated: %.3g mm | Mean confidence: %.3g | %s'], ...
-            char(segmentationDisplayStatus), currentResult.numberOfSegments, ...
+        extractionSummaryText = sprintf('Segmentation: %s | Segments: %d | Observed: %.3g mm | Interpolated: %.3g mm | Mean confidence: %.3g | %s', ...
+            char(segmentationDisplayStatus), ...
+            currentResult.numberOfSegments, ...
             currentResult.observedLengthMm, ...
             currentResult.interpolatedLengthMm, ...
             currentResult.meanConfidence, ...
             describeSurfaceNormals(currentResult));
-        title(imageAxes, {identityText; extractionSummaryText}, ...
-            'Interpreter', 'none');
+        title(imageAxes, {identityText; extractionSummaryText}, 'Interpreter', 'none');
         drawnow limitrate;
     end
 end
 
 
-function [flatSurfaceResults, flatSegmentationResults, ...
-        flatUltrasoundSequence, groupMetadata, stateIndicesByGroup] = ...
-        normalizeGroupedReviewInputs( ...
-            surfaceResults, segmentationResults, ultrasoundSequence)
+
+function [flatSurfaceResults, flatSegmentationResults, flatUltrasoundSequence, groupMetadata, stateIndicesByGroup] = normalizeGroupedReviewInputs(surfaceResults, segmentationResults, ultrasoundSequence)
 %NORMALIZEGROUPEDREVIEWINPUTS Validate groups and align records for rendering.
 % The GUI retains group tabs publicly but uses three identically ordered flat
 % arrays internally so row selection does not repeat metadata searches.
@@ -557,69 +536,51 @@ function [flatSurfaceResults, flatSegmentationResults, ...
 %   groupMetadata           : Surface group name, bone, and path metadata.
 %   stateIndicesByGroup     : Flat record indices for every surface group.
 
+% Each of the three inputs must be a grouped struct vector.
 requiredGroupFields = {'name', 'bone', 'path', 'data'};
-validateReviewGroupedArray( ...
-    surfaceResults, requiredGroupFields, ...
-    'createBoneSurfaceReviewGUI:InvalidSurfaceResults', 'surfaceResults');
-validateReviewGroupedArray( ...
-    segmentationResults, requiredGroupFields, ...
-    'createBoneSurfaceReviewGUI:InvalidSegmentationResults', ...
-    'segmentationResults');
-validateReviewGroupedArray( ...
-    ultrasoundSequence, requiredGroupFields, ...
-    'createBoneSurfaceReviewGUI:InvalidUltrasoundSequence', ...
-    'ultrasoundSequence');
+validateReviewGroupedArray(surfaceResults,      requiredGroupFields, 'createBoneSurfaceReviewGUI:InvalidSurfaceResults',      'surfaceResults');
+validateReviewGroupedArray(segmentationResults, requiredGroupFields, 'createBoneSurfaceReviewGUI:InvalidSegmentationResults', 'segmentationResults');
+validateReviewGroupedArray(ultrasoundSequence,  requiredGroupFields, 'createBoneSurfaceReviewGUI:InvalidUltrasoundSequence',  'ultrasoundSequence');
 
+% All three inputs must describe the same number of groups.
 numberOfGroups = numel(surfaceResults);
-if numel(segmentationResults) ~= numberOfGroups || ...
-        numel(ultrasoundSequence) ~= numberOfGroups
-    error('createBoneSurfaceReviewGUI:GroupSetMismatch', ...
-        'All review inputs must contain the same source-directory group set.');
+if numel(segmentationResults) ~= numberOfGroups || numel(ultrasoundSequence) ~= numberOfGroups
+    error('createBoneSurfaceReviewGUI:GroupSetMismatch', 'All review inputs must contain the same source-directory group set.');
 end
 
-[surfaceNames, surfaceBones, surfacePaths] = readReviewGroupMetadata( ...
-    surfaceResults, 'createBoneSurfaceReviewGUI:InvalidSurfaceResults', ...
-    'surfaceResults');
-[segmentationNames, segmentationBones, segmentationPaths] = ...
-    readReviewGroupMetadata( ...
-        segmentationResults, ...
-        'createBoneSurfaceReviewGUI:InvalidSegmentationResults', ...
-        'segmentationResults');
-[ultrasoundNames, ultrasoundBones, ultrasoundPaths] = ...
-    readReviewGroupMetadata( ...
-        ultrasoundSequence, ...
-        'createBoneSurfaceReviewGUI:InvalidUltrasoundSequence', ...
-        'ultrasoundSequence');
+% Read each input's (name, bone, path) identity per group as string vectors.
+[surfaceNames,      surfaceBones,      surfacePaths]      = readReviewGroupMetadata(surfaceResults,      'createBoneSurfaceReviewGUI:InvalidSurfaceResults',      'surfaceResults');
+[segmentationNames, segmentationBones, segmentationPaths] = readReviewGroupMetadata(segmentationResults, 'createBoneSurfaceReviewGUI:InvalidSegmentationResults', 'segmentationResults');
+[ultrasoundNames,   ultrasoundBones,   ultrasoundPaths]   = readReviewGroupMetadata(ultrasoundSequence,  'createBoneSurfaceReviewGUI:InvalidUltrasoundSequence',  'ultrasoundSequence');
 
-validateUniqueReviewGroupIdentities( ...
-    surfaceNames, surfaceBones, surfacePaths, 'surfaceResults');
-validateUniqueReviewGroupIdentities( ...
-    segmentationNames, segmentationBones, segmentationPaths, ...
-    'segmentationResults');
-validateUniqueReviewGroupIdentities( ...
-    ultrasoundNames, ultrasoundBones, ultrasoundPaths, ...
-    'ultrasoundSequence');
+% Within each input, every group identity must be unique so it can be matched.
+validateUniqueReviewGroupIdentities(surfaceNames,      surfaceBones,      surfacePaths,      'surfaceResults');
+validateUniqueReviewGroupIdentities(segmentationNames, segmentationBones, segmentationPaths, 'segmentationResults');
+validateUniqueReviewGroupIdentities(ultrasoundNames,   ultrasoundBones,   ultrasoundPaths,   'ultrasoundSequence');
 
 % Preserve only outer metadata here; aligned record data is stored separately.
-groupMetadataTemplate = struct('name', '', 'bone', '', 'path', '');
-groupMetadata = repmat(groupMetadataTemplate, 1, numberOfGroups);
-stateIndicesByGroup = cell(1, numberOfGroups);
-flatSurfaceResults = struct([]);
+groupMetadataTemplate   = struct('name', '', 'bone', '', 'path', '');
+groupMetadata           = repmat(groupMetadataTemplate, 1, numberOfGroups);
+stateIndicesByGroup     = cell(1, numberOfGroups);
+flatSurfaceResults      = struct([]);
 flatSegmentationResults = struct([]);
-flatUltrasoundSequence = struct([]);
-nextStateIndex = 1;
-usedSegmentationGroups = false(1, numberOfGroups);
-usedUltrasoundGroups = false(1, numberOfGroups);
+flatUltrasoundSequence  = struct([]);
+nextStateIndex          = 1;
+usedSegmentationGroups  = false(1, numberOfGroups);
+usedUltrasoundGroups    = false(1, numberOfGroups);
 
+% Record fields the GUI reads later, per input type.
 requiredSurfaceFields = { ...
     'sequencePosition', 'sourceIndex', 'status', 'numberOfSegments', ...
     'observedLengthMm', 'interpolatedLengthMm', 'meanConfidence', ...
-    'surfaceRowByColumn', 'observedColumnMask', ...
-    'interpolatedColumnMask', 'segmentIdByColumn'};
+    'surfaceRowByColumn', 'observedColumnMask', 'interpolatedColumnMask', 'segmentIdByColumn'};
 requiredSegmentationFields = {'sourceIndex', 'pixelCoordinates'};
-requiredUltrasoundFields = {'sourceIndex', 'plane'};
+requiredUltrasoundFields   = {'sourceIndex', 'plane'};
 
+% Walk the surface groups in order. For each one, find the segmentation and
+% ultrasound group with the same identity (they may be in a different order).
 for surfaceGroupIndex = 1:numberOfGroups
+    % A matching group has the same name AND bone AND path.
     matchingSegmentationGroup = find( ...
         segmentationNames == surfaceNames(surfaceGroupIndex) & ...
         segmentationBones == surfaceBones(surfaceGroupIndex) & ...
@@ -628,36 +589,25 @@ for surfaceGroupIndex = 1:numberOfGroups
         ultrasoundNames == surfaceNames(surfaceGroupIndex) & ...
         ultrasoundBones == surfaceBones(surfaceGroupIndex) & ...
         ultrasoundPaths == surfacePaths(surfaceGroupIndex));
-    if numel(matchingSegmentationGroup) ~= 1 || ...
-            numel(matchingUltrasoundGroup) ~= 1
-        error('createBoneSurfaceReviewGUI:GroupSetMismatch', ...
-            'No unique input groups match surfaceResults group %d.', ...
-            surfaceGroupIndex);
+    if numel(matchingSegmentationGroup) ~= 1 || numel(matchingUltrasoundGroup) ~= 1
+        error('createBoneSurfaceReviewGUI:GroupSetMismatch', 'No unique input groups match surfaceResults group %d.', surfaceGroupIndex);
     end
     usedSegmentationGroups(matchingSegmentationGroup) = true;
-    usedUltrasoundGroups(matchingUltrasoundGroup) = true;
+    usedUltrasoundGroups(matchingUltrasoundGroup)     = true;
 
-    surfaceGroupData = surfaceResults(surfaceGroupIndex).data;
-    segmentationGroupData = ...
-        segmentationResults(matchingSegmentationGroup).data;
-    ultrasoundGroupData = ultrasoundSequence(matchingUltrasoundGroup).data;
-    surfaceSourceIndices = validateReviewGroupRecords( ...
-        surfaceGroupData, requiredSurfaceFields, ...
-        'createBoneSurfaceReviewGUI:InvalidSurfaceResults', ...
-        'surfaceResults', surfaceGroupIndex);
-    segmentationSourceIndices = validateReviewGroupRecords( ...
-        segmentationGroupData, requiredSegmentationFields, ...
-        'createBoneSurfaceReviewGUI:InvalidSegmentationResults', ...
-        'segmentationResults', matchingSegmentationGroup);
-    ultrasoundSourceIndices = validateReviewGroupRecords( ...
-        ultrasoundGroupData, requiredUltrasoundFields, ...
-        'createBoneSurfaceReviewGUI:InvalidUltrasoundSequence', ...
-        'ultrasoundSequence', matchingUltrasoundGroup);
+    % Validate the records of the three matched groups and read their sourceIndex values.
+    surfaceGroupData      = surfaceResults(surfaceGroupIndex).data;
+    segmentationGroupData = segmentationResults(matchingSegmentationGroup).data;
+    ultrasoundGroupData   = ultrasoundSequence(matchingUltrasoundGroup).data;
+    surfaceSourceIndices      = validateReviewGroupRecords(surfaceGroupData,      requiredSurfaceFields,      'createBoneSurfaceReviewGUI:InvalidSurfaceResults',      'surfaceResults',      surfaceGroupIndex);
+    segmentationSourceIndices = validateReviewGroupRecords(segmentationGroupData, requiredSegmentationFields, 'createBoneSurfaceReviewGUI:InvalidSegmentationResults', 'segmentationResults', matchingSegmentationGroup);
+    ultrasoundSourceIndices   = validateReviewGroupRecords(ultrasoundGroupData,   requiredUltrasoundFields,   'createBoneSurfaceReviewGUI:InvalidUltrasoundSequence',  'ultrasoundSequence',  matchingUltrasoundGroup);
 
-    [hasSegmentation, segmentationLocalIndices] = ismember( ...
-        surfaceSourceIndices, segmentationSourceIndices);
-    [hasUltrasound, ultrasoundLocalIndices] = ismember( ...
-        surfaceSourceIndices, ultrasoundSourceIndices);
+    % Find, for every surface record, the position of the record with the same
+    % sourceIndex in the other two groups. All three groups must hold exactly
+    % the same set of sourceIndex values.
+    [hasSegmentation, segmentationLocalIndices] = ismember(surfaceSourceIndices, segmentationSourceIndices);
+    [hasUltrasound,   ultrasoundLocalIndices]   = ismember(surfaceSourceIndices, ultrasoundSourceIndices);
     hasExactRecordSets = ...
         numel(surfaceSourceIndices) == numel(segmentationSourceIndices) && ...
         numel(surfaceSourceIndices) == numel(ultrasoundSourceIndices) && ...
@@ -665,56 +615,45 @@ for surfaceGroupIndex = 1:numberOfGroups
         all(ismember(segmentationSourceIndices, surfaceSourceIndices)) && ...
         all(ismember(ultrasoundSourceIndices, surfaceSourceIndices));
     if ~hasExactRecordSets
-        error('createBoneSurfaceReviewGUI:FrameSetMismatch', ...
-            ['Surface, segmentation, and ultrasound records in group "%s" ' ...
-            'must contain identical sourceIndex sets.'], ...
-            surfaceNames(surfaceGroupIndex));
+        error('createBoneSurfaceReviewGUI:FrameSetMismatch', 'Surface, segmentation, and ultrasound records in group "%s" must contain identical sourceIndex sets.', surfaceNames(surfaceGroupIndex));
     end
 
+    % Give this group the next run of flat indices and copy its metadata.
     numberOfGroupResults = numel(surfaceGroupData);
-    currentStateIndices = ...
-        nextStateIndex:(nextStateIndex + numberOfGroupResults - 1);
+    currentStateIndices = nextStateIndex:(nextStateIndex + numberOfGroupResults - 1);
     stateIndicesByGroup{surfaceGroupIndex} = currentStateIndices;
-    groupMetadata(surfaceGroupIndex).name = ...
-        surfaceResults(surfaceGroupIndex).name;
-    groupMetadata(surfaceGroupIndex).bone = ...
-        surfaceResults(surfaceGroupIndex).bone;
-    groupMetadata(surfaceGroupIndex).path = ...
-        surfaceResults(surfaceGroupIndex).path;
+    groupMetadata(surfaceGroupIndex).name = surfaceResults(surfaceGroupIndex).name;
+    groupMetadata(surfaceGroupIndex).bone = surfaceResults(surfaceGroupIndex).bone;
+    groupMetadata(surfaceGroupIndex).path = surfaceResults(surfaceGroupIndex).path;
     if numberOfGroupResults == 0
         continue;
     end
 
     % Reorder matching records into surface local order before appending. The
     % producer-owned record structs retain their complete optional fields.
-    surfaceDataRow = reshape(surfaceGroupData, 1, []);
-    segmentationDataRow = reshape( ...
-        segmentationGroupData(segmentationLocalIndices), 1, []);
-    ultrasoundDataRow = reshape( ...
-        ultrasoundGroupData(ultrasoundLocalIndices), 1, []);
+    surfaceDataRow      = reshape(surfaceGroupData, 1, []);
+    segmentationDataRow = reshape(segmentationGroupData(segmentationLocalIndices), 1, []);
+    ultrasoundDataRow   = reshape(ultrasoundGroupData(ultrasoundLocalIndices), 1, []);
     if isempty(flatSurfaceResults)
-        flatSurfaceResults = surfaceDataRow;
+        flatSurfaceResults      = surfaceDataRow;
         flatSegmentationResults = segmentationDataRow;
-        flatUltrasoundSequence = ultrasoundDataRow;
+        flatUltrasoundSequence  = ultrasoundDataRow;
     else
-        flatSurfaceResults = [flatSurfaceResults, surfaceDataRow]; %#ok<AGROW>
-        flatSegmentationResults = ...
-            [flatSegmentationResults, segmentationDataRow]; %#ok<AGROW>
-        flatUltrasoundSequence = ...
-            [flatUltrasoundSequence, ultrasoundDataRow]; %#ok<AGROW>
+        flatSurfaceResults      = [flatSurfaceResults, surfaceDataRow]; %#ok<AGROW>
+        flatSegmentationResults = [flatSegmentationResults, segmentationDataRow]; %#ok<AGROW>
+        flatUltrasoundSequence  = [flatUltrasoundSequence, ultrasoundDataRow]; %#ok<AGROW>
     end
     nextStateIndex = nextStateIndex + numberOfGroupResults;
 end
 
+% Every segmentation and ultrasound group must have been matched by a surface group.
 if ~all(usedSegmentationGroups) || ~all(usedUltrasoundGroups)
-    error('createBoneSurfaceReviewGUI:GroupSetMismatch', ...
-        'All review inputs must contain the same source-directory group set.');
+    error('createBoneSurfaceReviewGUI:GroupSetMismatch', 'All review inputs must contain the same source-directory group set.');
 end
 end
 
 
-function validateReviewGroupedArray( ...
-        groupedData, requiredFields, errorIdentifier, inputName)
+function validateReviewGroupedArray(groupedData, requiredFields, errorIdentifier, inputName)
 %VALIDATEREVIEWGROUPEDARRAY Require a nonempty grouped outer struct vector.
 % Flat legacy arrays are rejected before any sourceIndex can be treated as a
 % global key.
@@ -728,17 +667,13 @@ function validateReviewGroupedArray( ...
 % Outputs:
 %   None. The function throws for malformed or flat input.
 
-if ~isstruct(groupedData) || ~isvector(groupedData) || ...
-        isempty(groupedData) || ~all(isfield(groupedData, requiredFields))
-    error(errorIdentifier, ...
-        ['%s must be a non-empty grouped struct vector containing name, ' ...
-        'bone, path, and data. Flat input is unsupported.'], inputName);
+if ~isstruct(groupedData) || ~isvector(groupedData) || isempty(groupedData) || ~all(isfield(groupedData, requiredFields))
+    error(errorIdentifier, '%s must be a non-empty grouped struct vector containing name, bone, path, and data. Flat input is unsupported.', inputName);
 end
 end
 
 
-function [groupNames, groupBones, groupPaths] = readReviewGroupMetadata( ...
-        groupedData, errorIdentifier, inputName)
+function [groupNames, groupBones, groupPaths] = readReviewGroupMetadata(groupedData, errorIdentifier, inputName)
 %READREVIEWGROUPMETADATA Validate and normalize exact group identity fields.
 % Normalization supports character vectors and scalar strings without changing
 % the original metadata shown in tabs or returned by extraction.
@@ -758,22 +693,20 @@ groupNames = strings(1, numberOfGroups);
 groupBones = strings(1, numberOfGroups);
 groupPaths = strings(1, numberOfGroups);
 for groupIndex = 1:numberOfGroups
-    metadataValues = { ...
-        groupedData(groupIndex).name, groupedData(groupIndex).bone, ...
-        groupedData(groupIndex).path};
+    % Each of name, bone, and path must be one piece of text.
+    metadataValues = {groupedData(groupIndex).name, groupedData(groupIndex).bone, groupedData(groupIndex).path};
     if ~all(cellfun(@isReviewTextScalar, metadataValues))
-        error(errorIdentifier, ...
-            '%s group %d has invalid name, bone, or path metadata.', ...
-            inputName, groupIndex);
+        error(errorIdentifier, '%s group %d has invalid name, bone, or path metadata.', inputName, groupIndex);
     end
+
+    % Missing strings are invalid, and name and bone must not be empty.
     normalizedMetadata = string(metadataValues);
     if any(ismissing(normalizedMetadata)) || ...
             strlength(string(groupedData(groupIndex).name)) == 0 || ...
             strlength(string(groupedData(groupIndex).bone)) == 0
-        error(errorIdentifier, ...
-            '%s group %d has invalid name, bone, or path metadata.', ...
-            inputName, groupIndex);
+        error(errorIdentifier, '%s group %d has invalid name, bone, or path metadata.', inputName, groupIndex);
     end
+
     groupNames(groupIndex) = string(groupedData(groupIndex).name);
     groupBones(groupIndex) = string(groupedData(groupIndex).bone);
     groupPaths(groupIndex) = string(groupedData(groupIndex).path);
@@ -781,8 +714,7 @@ end
 end
 
 
-function validateUniqueReviewGroupIdentities( ...
-        groupNames, groupBones, groupPaths, inputName)
+function validateUniqueReviewGroupIdentities(groupNames, groupBones, groupPaths, inputName)
 %VALIDATEUNIQUEREVIEWGROUPIDENTITIES Reject duplicate metadata tuples.
 % A unique `(name,bone,path)` tuple is required to align reordered outer groups.
 %
@@ -796,20 +728,18 @@ function validateUniqueReviewGroupIdentities( ...
 %   None. The function throws when a duplicate identity is found.
 
 for groupIndex = 1:numel(groupNames)
+    % Count the groups whose name AND bone AND path equal this group's.
     duplicateMask = groupNames == groupNames(groupIndex) & ...
         groupBones == groupBones(groupIndex) & ...
         groupPaths == groupPaths(groupIndex);
     if nnz(duplicateMask) > 1
-        error('createBoneSurfaceReviewGUI:DuplicateGroupIdentity', ...
-            '%s contains a duplicate group identity at position %d.', ...
-            inputName, groupIndex);
+        error('createBoneSurfaceReviewGUI:DuplicateGroupIdentity', '%s contains a duplicate group identity at position %d.', inputName, groupIndex);
     end
 end
 end
 
 
-function sourceIndices = validateReviewGroupRecords( ...
-        groupData, requiredFields, errorIdentifier, inputName, groupIndex)
+function sourceIndices = validateReviewGroupRecords(groupData, requiredFields, errorIdentifier, inputName, groupIndex)
 %VALIDATEREVIEWGROUPRECORDS Validate one group and its local source keys.
 % Duplicate source indices are rejected only within the group, allowing the
 % same sourceIndex to appear safely in another source-directory tab.
@@ -824,37 +754,31 @@ function sourceIndices = validateReviewGroupRecords( ...
 % Output:
 %   sourceIndices : Row vector of validated group-local source indices.
 
+% The records must be a struct vector (or empty) with every required field.
 if ~isstruct(groupData) || (~isempty(groupData) && ~isvector(groupData)) || ...
         (~isempty(groupData) && ~all(isfield(groupData, requiredFields)))
-    error(errorIdentifier, ...
-        '%s group %d data records are missing required review fields.', ...
-        inputName, groupIndex);
+    error(errorIdentifier, '%s group %d data records are missing required review fields.', inputName, groupIndex);
 end
 
+% Check every record: a finite scalar sourceIndex plus type-specific details.
 sourceIndices = zeros(1, numel(groupData));
 for localIndex = 1:numel(groupData)
     sourceIndex = groupData(localIndex).sourceIndex;
-    if ~isnumeric(sourceIndex) || ~isscalar(sourceIndex) || ...
-            ~isreal(sourceIndex) || ~isfinite(sourceIndex)
-        error(errorIdentifier, ...
-            '%s group %d local sourceIndex %d must be finite and scalar.', ...
-            inputName, groupIndex, localIndex);
+    if ~isnumeric(sourceIndex) || ~isscalar(sourceIndex) || ~isreal(sourceIndex) || ~isfinite(sourceIndex)
+        error(errorIdentifier, '%s group %d local sourceIndex %d must be finite and scalar.', inputName, groupIndex, localIndex);
     end
     sourceIndices(localIndex) = double(sourceIndex);
-    validateReviewRecordDetails( ...
-        groupData(localIndex), inputName, groupIndex, localIndex, ...
-        errorIdentifier);
+    validateReviewRecordDetails(groupData(localIndex), inputName, groupIndex, localIndex, errorIdentifier);
 end
+
+% A sourceIndex may appear only once inside one group.
 if numel(unique(sourceIndices)) ~= numel(sourceIndices)
-    error(errorIdentifier, ...
-        '%s group %d contains duplicate sourceIndex values.', ...
-        inputName, groupIndex);
+    error(errorIdentifier, '%s group %d contains duplicate sourceIndex values.', inputName, groupIndex);
 end
 end
 
 
-function validateReviewRecordDetails( ...
-        record, inputName, groupIndex, localIndex, errorIdentifier)
+function validateReviewRecordDetails(record, inputName, groupIndex, localIndex, errorIdentifier)
 %VALIDATEREVIEWRECORDDETAILS Check fields consumed after group matching.
 % Running these checks during normalization prevents malformed image or surface
 % values from creating a figure that fails only when its row is selected.
@@ -871,64 +795,57 @@ function validateReviewRecordDetails( ...
 
 switch inputName
     case 'surfaceResults'
+        % The table needs a finite sequence position, a text status, and four
+        % finite numeric summaries.
         hasValidSequencePosition = ...
             isnumeric(record.sequencePosition) && ...
             isscalar(record.sequencePosition) && ...
             isreal(record.sequencePosition) && ...
             isfinite(record.sequencePosition);
-        hasValidStatus = isReviewTextScalar(record.status) && ...
-            ~ismissing(string(record.status));
-        scalarSummaryValues = [ ...
-            record.numberOfSegments, record.observedLengthMm, ...
-            record.interpolatedLengthMm, record.meanConfidence];
-        hasValidSummaries = isnumeric(scalarSummaryValues) && ...
-            isreal(scalarSummaryValues) && numel(scalarSummaryValues) == 4 && ...
+        hasValidStatus = isReviewTextScalar(record.status) && ~ismissing(string(record.status));
+        scalarSummaryValues = [record.numberOfSegments, record.observedLengthMm, record.interpolatedLengthMm, record.meanConfidence];
+        hasValidSummaries = isnumeric(scalarSummaryValues) && isreal(scalarSummaryValues) && numel(scalarSummaryValues) == 4 && ...
             all(~isinf(scalarSummaryValues));
-        surfaceRows = record.surfaceRowByColumn;
-        observedMask = record.observedColumnMask;
+
+        % The overlay needs four per-column vectors of the same length. Each
+        % line below checks one of them; the last three check the lengths.
+        surfaceRows      = record.surfaceRowByColumn;
+        observedMask     = record.observedColumnMask;
         interpolatedMask = record.interpolatedColumnMask;
-        segmentIds = record.segmentIdByColumn;
+        segmentIds       = record.segmentIdByColumn;
         hasValidColumnData = ...
-            isnumeric(surfaceRows) && isvector(surfaceRows) && ...
-            isreal(surfaceRows) && ...
-            (islogical(observedMask) || isnumeric(observedMask)) && ...
-            isvector(observedMask) && ...
-            (islogical(interpolatedMask) || ...
-            isnumeric(interpolatedMask)) && ...
-            isvector(interpolatedMask) && isnumeric(segmentIds) && ...
-            isvector(segmentIds) && ...
+            isnumeric(surfaceRows) && isvector(surfaceRows) && isreal(surfaceRows) && ...
+            (islogical(observedMask) || isnumeric(observedMask)) && isvector(observedMask) && ...
+            (islogical(interpolatedMask) || isnumeric(interpolatedMask)) && isvector(interpolatedMask) && ...
+            isnumeric(segmentIds) && isvector(segmentIds) && ...
             numel(observedMask) == numel(surfaceRows) && ...
             numel(interpolatedMask) == numel(surfaceRows) && ...
             numel(segmentIds) == numel(surfaceRows);
-        if ~(hasValidSequencePosition && hasValidStatus && ...
-                hasValidSummaries && hasValidColumnData)
-            error(errorIdentifier, ...
-                ['surfaceResults group %d, local position %d contains ' ...
-                'invalid table or surface-overlay values.'], ...
-                groupIndex, localIndex);
+
+        if ~(hasValidSequencePosition && hasValidStatus && hasValidSummaries && hasValidColumnData)
+            error(errorIdentifier, 'surfaceResults group %d, local position %d contains invalid table or surface-overlay values.', groupIndex, localIndex);
         end
 
     case 'segmentationResults'
+        % Boundary coordinates must be a finite N-by-2 [row, column] list.
         pixelCoordinates = record.pixelCoordinates;
         if ~isnumeric(pixelCoordinates) || ~isreal(pixelCoordinates) || ...
                 ~ismatrix(pixelCoordinates) || ...
                 size(pixelCoordinates, 2) ~= 2 || ...
                 any(~isfinite(pixelCoordinates(:)))
-            error(errorIdentifier, ...
-                ['segmentationResults group %d, local position %d must ' ...
-                'contain finite N-by-2 pixelCoordinates.'], ...
-                groupIndex, localIndex);
+            error(errorIdentifier, 'segmentationResults group %d, local position %d must contain finite N-by-2 pixelCoordinates.', groupIndex, localIndex);
         end
 
     case 'ultrasoundSequence'
+        % The plane must be one struct with the fields used for drawing.
         plane = record.plane;
         requiredPlaneFields = {'image', 'W', 'H', 'nRows', 'nCols'};
-        if ~isstruct(plane) || ~isscalar(plane) || ...
-                ~all(isfield(plane, requiredPlaneFields))
-            error(errorIdentifier, ...
-                ['ultrasoundSequence group %d, local position %d has an ' ...
-                'invalid plane.'], groupIndex, localIndex);
+        if ~isstruct(plane) || ~isscalar(plane) || ~all(isfield(plane, requiredPlaneFields))
+            error(errorIdentifier, 'ultrasoundSequence group %d, local position %d has an invalid plane.', groupIndex, localIndex);
         end
+
+        % The image must be a real, finite, non-empty 2D array. Its displayed
+        % (transposed) size is only meaningful when that holds.
         hasValidImage = isnumeric(plane.image) && ismatrix(plane.image) && ...
             ~isempty(plane.image) && isreal(plane.image) && ...
             all(isfinite(double(plane.image(:))));
@@ -937,19 +854,19 @@ switch inputName
         else
             displayedImageSize = [nan, nan];
         end
+
+        % W and H must be positive finite numbers, nRows and nCols must match
+        % the displayed size, and the image needs at least 2 rows and columns
+        % (pixel spacing divides by size - 1). One line per field.
         hasValidGeometry = ...
-            isnumeric(plane.W) && isscalar(plane.W) && isreal(plane.W) && ...
-            isfinite(plane.W) && plane.W > 0 && ...
-            isnumeric(plane.H) && isscalar(plane.H) && isreal(plane.H) && ...
-            isfinite(plane.H) && plane.H > 0 && ...
+            isnumeric(plane.W) && isscalar(plane.W) && isreal(plane.W) && isfinite(plane.W) && plane.W > 0 && ...
+            isnumeric(plane.H) && isscalar(plane.H) && isreal(plane.H) && isfinite(plane.H) && plane.H > 0 && ...
             isnumeric(plane.nRows) && isscalar(plane.nRows) && ...
             isnumeric(plane.nCols) && isscalar(plane.nCols) && ...
             isequal(displayedImageSize, [plane.nRows, plane.nCols]) && ...
             plane.nRows > 1 && plane.nCols > 1;
         if ~(hasValidImage && hasValidGeometry)
-            error(errorIdentifier, ...
-                ['ultrasoundSequence group %d, local position %d has ' ...
-                'invalid image geometry.'], groupIndex, localIndex);
+            error(errorIdentifier, 'ultrasoundSequence group %d, local position %d has invalid image geometry.', groupIndex, localIndex);
         end
 end
 end
@@ -965,14 +882,14 @@ function isScalarText = isReviewTextScalar(value)
 % Output:
 %   isScalarText : True for a character row or scalar string.
 
+% Accept a character row (or '') or exactly one string.
 isScalarText = ...
     (ischar(value) && (isrow(value) || isempty(value))) || ...
     (isstring(value) && isscalar(value));
 end
 
 
-function displayStatus = plotSegmentationOverlay( ...
-        targetAxes, segmentationEntry, expectedImageSize, pixelSpacingXYMm)
+function displayStatus = plotSegmentationOverlay(targetAxes, segmentationEntry, expectedImageSize, pixelSpacingXYMm)
 %PLOTSEGMENTATIONOVERLAY Draw the selected bone segmentation over B-mode.
 % A valid mask is shown with a light fill and separate boundary curves. Older
 % results that contain only boundary coordinates still receive a point overlay.
@@ -987,9 +904,11 @@ function displayStatus = plotSegmentationOverlay( ...
 %   displayStatus     : Text describing whether a mask, coordinates, or no
 %                       segmentation could be displayed.
 
+% Start from "nothing drawn"; each successful branch below overwrites this.
 displayStatus = "unavailable";
 segmentationColor = [1.00, 0.80, 0.05];
 
+% Prefer the filled mask when the record has one of the right size and type.
 if isfield(segmentationEntry, 'segmentationMask')
     candidateMask = segmentationEntry.segmentationMask;
     isValidMask = ~isempty(candidateMask) && ismatrix(candidateMask) && ...
@@ -1000,16 +919,15 @@ if isfield(segmentationEntry, 'segmentationMask')
     % Numeric masks must be finite binary data. This avoids presenting a soft
     % or corrupt array as if it were an accepted segmentation.
     if isValidMask && isnumeric(candidateMask)
-        isValidMask = all(isfinite(candidateMask(:))) && ...
-            all(candidateMask(:) == 0 | candidateMask(:) == 1);
+        isValidMask = all(isfinite(candidateMask(:))) && all(candidateMask(:) == 0 | candidateMask(:) == 1);
     end
 
     if isValidMask && any(candidateMask(:))
         segmentationMask = logical(candidateMask);
 
         % Use an RGB overlay so the axes grayscale colormap remains unchanged.
-        colorOverlay = zeros( ...
-            [expectedImageSize(1:2), 3], 'double');
+        % The mask sets the transparency: 12% colour inside, invisible outside.
+        colorOverlay = zeros([expectedImageSize(1:2), 3], 'double');
         colorOverlay(:, :, 1) = segmentationColor(1);
         colorOverlay(:, :, 2) = segmentationColor(2);
         colorOverlay(:, :, 3) = segmentationColor(3);
@@ -1025,13 +943,11 @@ if isfield(segmentationEntry, 'segmentationMask')
         boundaries = bwboundaries(segmentationMask, 8, 'noholes');
         for boundaryIndex = 1:numel(boundaries)
             currentBoundary = boundaries{boundaryIndex};
-            boundaryXMm = ...
-                (currentBoundary(:, 2) - 1) * pixelSpacingXYMm(1);
-            boundaryYMm = ...
-                (currentBoundary(:, 1) - 1) * pixelSpacingXYMm(2);
-            plot(targetAxes, ...
-                boundaryXMm, boundaryYMm, ...
-                '-', 'Color', segmentationColor, 'LineWidth', 1.1, ...
+            boundaryXMm = (currentBoundary(:, 2) - 1) * pixelSpacingXYMm(1);
+            boundaryYMm = (currentBoundary(:, 1) - 1) * pixelSpacingXYMm(2);
+            plot(targetAxes, boundaryXMm, boundaryYMm, '-', ...
+                'Color', segmentationColor, ...
+                'LineWidth', 1.1, ...
                 'HandleVisibility', 'off');
         end
 
@@ -1046,6 +962,7 @@ if ~isfield(segmentationEntry, 'pixelCoordinates')
     return;
 end
 
+% The coordinates must be a finite, non-empty N-by-2 list.
 pixelCoordinates = segmentationEntry.pixelCoordinates;
 isValidCoordinates = isnumeric(pixelCoordinates) && isreal(pixelCoordinates) && ...
     ismatrix(pixelCoordinates) && size(pixelCoordinates, 2) == 2 && ...
@@ -1054,10 +971,9 @@ if ~isValidCoordinates || isempty(pixelCoordinates)
     return;
 end
 
-insideImage = pixelCoordinates(:, 1) >= 1 & ...
-    pixelCoordinates(:, 1) <= expectedImageSize(1) & ...
-    pixelCoordinates(:, 2) >= 1 & ...
-    pixelCoordinates(:, 2) <= expectedImageSize(2);
+% Keep only points that lie inside the image (row check, then column check).
+insideImage = pixelCoordinates(:, 1) >= 1 & pixelCoordinates(:, 1) <= expectedImageSize(1) & ...
+              pixelCoordinates(:, 2) >= 1 & pixelCoordinates(:, 2) <= expectedImageSize(2);
 pixelCoordinates = pixelCoordinates(insideImage, :);
 if isempty(pixelCoordinates)
     return;
@@ -1067,8 +983,9 @@ end
 % coordinate system used by the image and mask overlay.
 coordinateXMm = (pixelCoordinates(:, 2) - 1) * pixelSpacingXYMm(1);
 coordinateYMm = (pixelCoordinates(:, 1) - 1) * pixelSpacingXYMm(2);
-plot(targetAxes, coordinateXMm, coordinateYMm, ...
-    '.', 'Color', segmentationColor, 'MarkerSize', 5, ...
+plot(targetAxes, coordinateXMm, coordinateYMm, '.', ...
+    'Color', segmentationColor, ...
+    'MarkerSize', 5, ...
     'HandleVisibility', 'off');
 displayStatus = "boundary coordinates";
 end
@@ -1091,53 +1008,51 @@ finalSurfaceRows = reshape(surfaceResult.surfaceRowByColumn, 1, []);
 
 % Result files created before the raw-path audit field existed can still be
 % reviewed by treating their final curve as the raw curve.
-if isfield(surfaceResult, 'rawSurfaceRowByColumn') && ...
-        numel(surfaceResult.rawSurfaceRowByColumn) == numel(finalSurfaceRows)
+if isfield(surfaceResult, 'rawSurfaceRowByColumn') && numel(surfaceResult.rawSurfaceRowByColumn) == numel(finalSurfaceRows)
     rawSurfaceRows = reshape(surfaceResult.rawSurfaceRowByColumn, 1, []);
 else
     rawSurfaceRows = finalSurfaceRows;
 end
 
 % Plot each accepted segment independently so a rejected long gap never looks
-% like one continuous raw surface.
+% like one continuous raw surface. Segment id 0 (and NaN) means "no segment".
 segmentIds = unique(surfaceResult.segmentIdByColumn);
 segmentIds = segmentIds(isfinite(segmentIds) & segmentIds > 0);
 for segmentId = reshape(segmentIds, 1, [])
     segmentColumns = find(surfaceResult.segmentIdByColumn == segmentId);
     segmentXMm = (segmentColumns - 1) * pixelSpacingXYMm(1);
-    segmentYMm = ...
-        (rawSurfaceRows(segmentColumns) - 1) * pixelSpacingXYMm(2);
-    plot(targetAxes, segmentXMm, segmentYMm, ...
-        '-', 'Color', [0.90, 0.10, 0.80], 'LineWidth', 0.9, ...
+    segmentYMm = (rawSurfaceRows(segmentColumns) - 1) * pixelSpacingXYMm(2);
+    plot(targetAxes, segmentXMm, segmentYMm, '-', ...
+        'Color', [0.90, 0.10, 0.80], ...
+        'LineWidth', 0.9, ...
         'HandleVisibility', 'off');
 end
 
-observedColumnMask = reshape( ...
-    logical(surfaceResult.observedColumnMask), 1, []);
-interpolatedColumnMask = reshape( ...
-    logical(surfaceResult.interpolatedColumnMask), 1, []);
+% Split the final curve into observed columns and interpolated (gap) columns.
+observedColumnMask     = reshape(logical(surfaceResult.observedColumnMask), 1, []);
+interpolatedColumnMask = reshape(logical(surfaceResult.interpolatedColumnMask), 1, []);
 
+% Observed columns: red points.
 observedColumns = find(observedColumnMask);
 observedXMm = (observedColumns - 1) * pixelSpacingXYMm(1);
-observedYMm = ...
-    (finalSurfaceRows(observedColumns) - 1) * pixelSpacingXYMm(2);
-plot(targetAxes, observedXMm, observedYMm, ...
-    '.', 'Color', [1.00, 0.15, 0.10], 'MarkerSize', 10, ...
+observedYMm = (finalSurfaceRows(observedColumns) - 1) * pixelSpacingXYMm(2);
+plot(targetAxes, observedXMm, observedYMm, '.', ...
+    'Color', [1.00, 0.15, 0.10], ...
+    'MarkerSize', 10, ...
     'HandleVisibility', 'off');
 
+% Interpolated columns: cyan points.
 interpolatedColumns = find(interpolatedColumnMask);
-interpolatedXMm = ...
-    (interpolatedColumns - 1) * pixelSpacingXYMm(1);
-interpolatedYMm = ...
-    (finalSurfaceRows(interpolatedColumns) - 1) * pixelSpacingXYMm(2);
-plot(targetAxes, interpolatedXMm, interpolatedYMm, ...
-    '.', 'Color', [0.00, 0.90, 1.00], 'MarkerSize', 10, ...
+interpolatedXMm = (interpolatedColumns - 1) * pixelSpacingXYMm(1);
+interpolatedYMm = (finalSurfaceRows(interpolatedColumns) - 1) * pixelSpacingXYMm(2);
+plot(targetAxes, interpolatedXMm, interpolatedYMm, '.', ...
+    'Color', [0.00, 0.90, 1.00], ...
+    'MarkerSize', 10, ...
     'HandleVisibility', 'off');
 end
 
 
-function plotSurfaceNormals( ...
-        targetAxes, surfaceResult, pixelSpacingXYMm, normalsAreVisible)
+function plotSurfaceNormals(targetAxes, surfaceResult, pixelSpacingXYMm, normalsAreVisible)
 %PLOTSURFACENORMALS Draw a sparse physical-length normal overlay.
 % The saved normals stay row-aligned with the dense final curve. Displaying
 % roughly one arrow every 3 mm keeps the review legible without changing or
@@ -1152,31 +1067,29 @@ function plotSurfaceNormals( ...
 % Outputs:
 %   None. A green quiver overlay is added when compatible normals exist.
 
-[normalDataAreAvailable, validNormalMask] = ...
-    inspectSurfaceNormalData(surfaceResult);
+% Older results may have no (or malformed) normals; then nothing is drawn.
+[normalDataAreAvailable, validNormalMask] = inspectSurfaceNormalData(surfaceResult);
 if ~normalDataAreAvailable || ~any(validNormalMask)
     return;
 end
 
+% Look up the segment of every curve point through its (whole-number) column.
 surfaceCoordinatesXY = double(surfaceResult.surfaceCoordinatesXY);
 surfaceColumns = surfaceCoordinatesXY(:, 1);
 segmentIdByColumn = reshape(surfaceResult.segmentIdByColumn, 1, []);
-if any(surfaceColumns ~= round(surfaceColumns)) || ...
-        any(surfaceColumns < 1) || ...
-        any(surfaceColumns > numel(segmentIdByColumn))
+if any(surfaceColumns ~= round(surfaceColumns)) || any(surfaceColumns < 1) || any(surfaceColumns > numel(segmentIdByColumn))
     return;
 end
 pointSegmentIds = double(segmentIdByColumn(surfaceColumns));
 
-displayRows = selectNormalDisplayRows( ...
-    surfaceCoordinatesXY, pointSegmentIds, validNormalMask, ...
-    pixelSpacingXYMm, 3);
+% Pick roughly one arrow every 3 mm along each segment.
+displayRows = selectNormalDisplayRows(surfaceCoordinatesXY, pointSegmentIds, validNormalMask, pixelSpacingXYMm, 3);
 if isempty(displayRows)
     return;
 end
 
-basePointsMm = (surfaceCoordinatesXY(displayRows, :) - 1) .* ...
-    pixelSpacingXYMm;
+% Arrows start on the curve (in mm) and are 2 mm long.
+basePointsMm = (surfaceCoordinatesXY(displayRows, :) - 1) .* pixelSpacingXYMm;
 arrowVectorsMm = 2 .* double(surfaceResult.surfaceNormalXY(displayRows, :));
 if normalsAreVisible
     overlayVisibility = 'on';
@@ -1184,8 +1097,8 @@ else
     overlayVisibility = 'off';
 end
 
-quiver(targetAxes, basePointsMm(:, 1), basePointsMm(:, 2), ...
-    arrowVectorsMm(:, 1), arrowVectorsMm(:, 2), 0, ...
+% The 0 scale factor plus 'AutoScale' off draws the arrows at their true length.
+quiver(targetAxes, basePointsMm(:, 1), basePointsMm(:, 2), arrowVectorsMm(:, 1), arrowVectorsMm(:, 2), 0, ...
     'AutoScale', 'off', ...
     'Color', [0.10, 0.80, 0.20], ...
     'LineWidth', 1.1, ...
@@ -1208,6 +1121,7 @@ function createReviewOverlayLegend(targetAxes)
 % Outputs:
 %   None. A standard MATLAB legend is attached to targetAxes.
 
+% One invisible (NaN) proxy per overlay type, styled like the real overlay.
 segmentationProxy = plot(targetAxes, NaN, NaN, '-', ...
     'Color', [1.00, 0.80, 0.05], ...
     'LineWidth', 1.2, ...
@@ -1231,9 +1145,10 @@ normalProxy = plot(targetAxes, NaN, NaN, '-', ...
     'MarkerSize', 5, ...
     'DisplayName', 'Probe-facing normal');
 
-reviewLegend = legend(targetAxes, ...
-    [segmentationProxy, rawSurfaceProxy, observedSurfaceProxy, ...
-     interpolatedSurfaceProxy, normalProxy], ...
+% Build the legend from the proxies only, and stop it from picking up the
+% real overlays drawn later.
+legendEntries = [segmentationProxy, rawSurfaceProxy, observedSurfaceProxy, interpolatedSurfaceProxy, normalProxy];
+reviewLegend = legend(targetAxes, legendEntries, ...
     'Location', 'northeast', ...
     'AutoUpdate', 'off', ...
     'Interpreter', 'none');
@@ -1242,9 +1157,7 @@ reviewLegend.Box = 'on';
 end
 
 
-function displayRows = selectNormalDisplayRows( ...
-        surfaceCoordinatesXY, pointSegmentIds, validNormalMask, ...
-        pixelSpacingXYMm, displaySpacingMm)
+function displayRows = selectNormalDisplayRows(surfaceCoordinatesXY, pointSegmentIds, validNormalMask, pixelSpacingXYMm, displaySpacingMm)
 %SELECTNORMALDISPLAYROWS Select arrows by cumulative within-segment distance.
 % Using cumulative curve distance, rather than a fixed column interval,
 % gives comparable visual spacing on steep and shallow surfaces.
@@ -1267,20 +1180,21 @@ for segmentIndex = 1:numel(positiveSegmentIds)
         continue;
     end
 
-    segmentPointsMm = (surfaceCoordinatesXY(segmentRows, :) - 1) .* ...
-        pixelSpacingXYMm;
+    % Distance travelled along this segment, in mm, at every point.
+    segmentPointsMm = (surfaceCoordinatesXY(segmentRows, :) - 1) .* pixelSpacingXYMm;
     cumulativeDistanceMm = [0; cumsum(vecnorm(diff(segmentPointsMm), 2, 2))];
     validLocalRows = find(validNormalMask(segmentRows));
     if isempty(validLocalRows)
         continue;
     end
 
+    % Always keep the first valid point, then each next valid point that lies
+    % at least displaySpacingMm further along the curve.
     selectedLocalRows = validLocalRows(1);
     lastSelectedDistanceMm = cumulativeDistanceMm(selectedLocalRows);
     for candidateIndex = 2:numel(validLocalRows)
         candidateLocalRow = validLocalRows(candidateIndex);
-        if cumulativeDistanceMm(candidateLocalRow) - ...
-                lastSelectedDistanceMm >= displaySpacingMm
+        if cumulativeDistanceMm(candidateLocalRow) - lastSelectedDistanceMm >= displaySpacingMm
             selectedLocalRows(end + 1, 1) = candidateLocalRow; %#ok<AGROW>
             lastSelectedDistanceMm = cumulativeDistanceMm(candidateLocalRow);
         end
@@ -1301,19 +1215,16 @@ function description = describeSurfaceNormals(surfaceResult)
 % Outputs:
 %   description : Character vector suitable for the result summary label.
 
-[normalDataAreAvailable, validNormalMask] = ...
-    inspectSurfaceNormalData(surfaceResult);
+[normalDataAreAvailable, validNormalMask] = inspectSurfaceNormalData(surfaceResult);
 if ~normalDataAreAvailable
     description = 'Normals: unavailable';
     return;
 end
-description = sprintf('Valid normals: %d/%d', ...
-    nnz(validNormalMask), size(surfaceResult.surfaceCoordinatesXY, 1));
+description = sprintf('Valid normals: %d/%d', nnz(validNormalMask), size(surfaceResult.surfaceCoordinatesXY, 1));
 end
 
 
-function [normalDataAreAvailable, validNormalMask] = ...
-        inspectSurfaceNormalData(surfaceResult)
+function [normalDataAreAvailable, validNormalMask] = inspectSurfaceNormalData(surfaceResult)
 %INSPECTSURFACENORMALDATA Safely inspect optional current-schema fields.
 % This lenient display check protects review of old files while omitting any
 % malformed or nonfinite vectors from the overlay.
@@ -1325,31 +1236,34 @@ function [normalDataAreAvailable, validNormalMask] = ...
 %   normalDataAreAvailable : True when both fields have row-aligned shapes.
 %   validNormalMask        : Logical rows that are masked valid and finite.
 
+% Default answer: no normals available.
 normalDataAreAvailable = false;
 validNormalMask = false(0, 1);
+
+% Older results do not have the three normal-related fields at all.
 if ~isfield(surfaceResult, 'surfaceNormalXY') || ...
         ~isfield(surfaceResult, 'surfaceNormalMask') || ...
         ~isfield(surfaceResult, 'surfaceCoordinatesXY')
     return;
 end
 
+% The normals must be N-by-2 numbers and the mask N-by-1 logical, where N is
+% the number of curve points.
 numberOfPoints = size(surfaceResult.surfaceCoordinatesXY, 1);
 surfaceNormalXY = surfaceResult.surfaceNormalXY;
 surfaceNormalMask = surfaceResult.surfaceNormalMask;
-if ~isnumeric(surfaceNormalXY) || ...
-        ~isequal(size(surfaceNormalXY), [numberOfPoints, 2]) || ...
-        ~islogical(surfaceNormalMask) || ...
-        ~isequal(size(surfaceNormalMask), [numberOfPoints, 1])
+if ~isnumeric(surfaceNormalXY) || ~isequal(size(surfaceNormalXY), [numberOfPoints, 2]) || ...
+        ~islogical(surfaceNormalMask) || ~isequal(size(surfaceNormalMask), [numberOfPoints, 1])
     return;
 end
 
+% A point's normal is usable when the mask allows it and both parts are finite.
 normalDataAreAvailable = true;
 validNormalMask = surfaceNormalMask & all(isfinite(surfaceNormalXY), 2);
 end
 
 
-function parameterDisplayData = ...
-        buildProcessingParameterDisplayData(extractionOptions)
+function parameterDisplayData = buildProcessingParameterDisplayData(extractionOptions)
 %BUILDPROCESSINGPARAMETERDISPLAYDATA Prepare nested JSON settings for the GUI.
 % Flattening the hierarchy lets grouped controls include every current and
 % future JSON leaf while retaining readable names and descriptions.
@@ -1360,16 +1274,12 @@ function parameterDisplayData = ...
 % Outputs:
 %   parameterDisplayData : Table containing group, name, value, and help text.
 
-[groupNames, parameterNames, valueTexts, descriptions] = ...
-    flattenParameterStruct(extractionOptions, '');
-parameterDisplayData = table( ...
-    groupNames, parameterNames, valueTexts, descriptions, ...
-    'VariableNames', {'Group', 'Parameter', 'Value', 'Description'});
+[groupNames, parameterNames, valueTexts, descriptions] = flattenParameterStruct(extractionOptions, '');
+parameterDisplayData = table(groupNames, parameterNames, valueTexts, descriptions, 'VariableNames', {'Group', 'Parameter', 'Value', 'Description'});
 end
 
 
-function parameterContentPanel = createProcessingParameterPanels( ...
-        parameterScrollPanel, parameterDisplayData)
+function parameterContentPanel = createProcessingParameterPanels(parameterScrollPanel, parameterDisplayData)
 %CREATEPROCESSINGPARAMETERPANELS Build grouped read-only parameter controls.
 % Each JSON group gets a titled panel. Every parameter uses a label beside a
 % disabled value field, followed by a wrapped explanation on the next row.
@@ -1386,25 +1296,25 @@ numberOfGroups = numel(groupNames);
 
 % Fixed pixel heights make every description readable and give the outer
 % panel a concrete content height from which to calculate vertical scrolling.
-parameterRowHeight = 28;
-descriptionRowHeight = 52;
-innerRowSpacing = 2;
+parameterRowHeight         = 28;
+descriptionRowHeight       = 52;
+innerRowSpacing            = 2;
 groupTitleAndPaddingHeight = 34;
-outerGroupSpacing = 8;
+outerGroupSpacing          = 8;
 groupPanelHeights = zeros(1, numberOfGroups);
 
+% Each group panel is: title and padding + two rows per parameter + the
+% spacing between those rows.
 for groupIndex = 1:numberOfGroups
-    numberOfGroupParameters = nnz( ...
-        parameterDisplayData.Group == groupNames(groupIndex));
+    numberOfGroupParameters = nnz(parameterDisplayData.Group == groupNames(groupIndex));
     numberOfInnerRows = 2 * numberOfGroupParameters;
     groupPanelHeights(groupIndex) = groupTitleAndPaddingHeight + ...
-        numberOfGroupParameters * ...
-            (parameterRowHeight + descriptionRowHeight) + ...
+        numberOfGroupParameters * (parameterRowHeight + descriptionRowHeight) + ...
         max(0, numberOfInnerRows - 1) * innerRowSpacing;
 end
 
-totalContentHeight = sum(groupPanelHeights) + ...
-    max(0, numberOfGroups - 1) * outerGroupSpacing + 2;
+% The content is all group panels plus the spacing between them.
+totalContentHeight = sum(groupPanelHeights) + max(0, numberOfGroups - 1) * outerGroupSpacing + 2;
 initialContentWidth = max(260, parameterScrollPanel.Position(3) - 18);
 
 % This absolute-size child extends beyond the visible parent height. MATLAB's
@@ -1415,12 +1325,14 @@ parameterContentPanel = uipanel(parameterScrollPanel, ...
     'Position', [1, 1, initialContentWidth, totalContentHeight], ...
     'Tag', 'bone_surface_review_parameter_content_panel');
 
+% One grid row per group panel, each with its computed height.
 contentGrid = uigridlayout(parameterContentPanel, [numberOfGroups, 1], ...
     'RowHeight', num2cell(groupPanelHeights), ...
     'Padding', [0, 0, 0, 0], ...
     'RowSpacing', outerGroupSpacing);
 
 for groupIndex = 1:numberOfGroups
+    % Select this group's rows from the display table.
     currentGroupName = groupNames(groupIndex);
     currentGroupRows = parameterDisplayData.Group == currentGroupName;
     currentGroupData = parameterDisplayData(currentGroupRows, :);
@@ -1430,16 +1342,13 @@ for groupIndex = 1:numberOfGroups
         'Title', char(currentGroupName), ...
         'FontWeight', 'bold', ...
         'Tag', 'bone_surface_review_parameter_group_panel');
-    groupPanel.Layout.Row = groupIndex;
+    groupPanel.Layout.Row    = groupIndex;
     groupPanel.Layout.Column = 1;
 
     % Two rows per parameter keep its explanation directly below the matching
     % name and disabled value field.
-    groupRowHeights = repmat( ...
-        {parameterRowHeight, descriptionRowHeight}, ...
-        1, numberOfGroupParameters);
-    groupGrid = uigridlayout(groupPanel, ...
-        [2 * numberOfGroupParameters, 2], ...
+    groupRowHeights = repmat({parameterRowHeight, descriptionRowHeight}, 1, numberOfGroupParameters);
+    groupGrid = uigridlayout(groupPanel, [2 * numberOfGroupParameters, 2], ...
         'RowHeight', groupRowHeights, ...
         'ColumnWidth', {'1x', 100}, ...
         'Padding', [8, 6, 8, 6], ...
@@ -1447,6 +1356,7 @@ for groupIndex = 1:numberOfGroups
         'ColumnSpacing', 8);
 
     for parameterIndex = 1:numberOfGroupParameters
+        % Parameter k uses grid rows 2k-1 (name and value) and 2k (description).
         valueRow = 2 * parameterIndex - 1;
         descriptionRow = valueRow + 1;
 
@@ -1454,7 +1364,7 @@ for groupIndex = 1:numberOfGroups
             'Text', char(currentGroupData.Parameter(parameterIndex)), ...
             'FontWeight', 'bold', ...
             'Tag', 'bone_surface_review_parameter_name_label');
-        parameterLabel.Layout.Row = valueRow;
+        parameterLabel.Layout.Row    = valueRow;
         parameterLabel.Layout.Column = 1;
 
         % Disable the value field so MATLAB renders it gray and clearly shows
@@ -1465,7 +1375,7 @@ for groupIndex = 1:numberOfGroups
             'Enable', 'off', ...
             'HorizontalAlignment', 'center', ...
             'Tag', 'bone_surface_review_parameter_value_field');
-        valueField.Layout.Row = valueRow;
+        valueField.Layout.Row    = valueRow;
         valueField.Layout.Column = 2;
 
         descriptionLabel = uilabel(groupGrid, ...
@@ -1474,15 +1384,14 @@ for groupIndex = 1:numberOfGroups
             'VerticalAlignment', 'top', ...
             'FontColor', [0.32, 0.32, 0.32], ...
             'Tag', 'bone_surface_review_parameter_description_label');
-        descriptionLabel.Layout.Row = descriptionRow;
+        descriptionLabel.Layout.Row    = descriptionRow;
         descriptionLabel.Layout.Column = [1, 2];
     end
 end
 end
 
 
-function [groupNames, parameterNames, valueTexts, descriptions] = ...
-        flattenParameterStruct(parameterStruct, parentPath)
+function [groupNames, parameterNames, valueTexts, descriptions] = flattenParameterStruct(parameterStruct, parentPath)
 %FLATTENPARAMETERSTRUCT Recursively collect configuration leaf values.
 % Recursion preserves the JSON field order and automatically includes new
 % settings that may be added after this GUI is created.
@@ -1497,13 +1406,14 @@ function [groupNames, parameterNames, valueTexts, descriptions] = ...
 %   valueTexts      : String vector of compact formatted values.
 %   descriptions    : String vector explaining each parameter's purpose.
 
-groupNames = strings(0, 1);
+groupNames     = strings(0, 1);
 parameterNames = strings(0, 1);
-valueTexts = strings(0, 1);
-descriptions = strings(0, 1);
+valueTexts     = strings(0, 1);
+descriptions   = strings(0, 1);
 
 fieldNames = fieldnames(parameterStruct);
 for fieldIndex = 1:numel(fieldNames)
+    % Build the dot-separated path of this field, e.g. 'imageEvidence.weights.shadow'.
     currentFieldName = fieldNames{fieldIndex};
     if isempty(parentPath)
         currentPath = currentFieldName;
@@ -1511,23 +1421,23 @@ for fieldIndex = 1:numel(fieldNames)
         currentPath = [parentPath, '.', currentFieldName];
     end
 
+    % A nested struct is a sub-group: recurse into it and append its leaves.
     currentValue = parameterStruct.(currentFieldName);
     if isstruct(currentValue) && isscalar(currentValue)
-        [childGroups, childNames, childValues, childDescriptions] = ...
-            flattenParameterStruct(currentValue, currentPath);
-        groupNames = [groupNames; childGroups]; %#ok<AGROW>
+        [childGroups, childNames, childValues, childDescriptions] = flattenParameterStruct(currentValue, currentPath);
+        groupNames     = [groupNames; childGroups]; %#ok<AGROW>
         parameterNames = [parameterNames; childNames]; %#ok<AGROW>
-        valueTexts = [valueTexts; childValues]; %#ok<AGROW>
-        descriptions = [descriptions; childDescriptions]; %#ok<AGROW>
+        valueTexts     = [valueTexts; childValues]; %#ok<AGROW>
+        descriptions   = [descriptions; childDescriptions]; %#ok<AGROW>
         continue;
     end
 
-    [groupName, parameterName, description] = ...
-        describeExtractionParameter(currentPath);
-    groupNames(end + 1, 1) = groupName; %#ok<AGROW>
+    % Anything else is a leaf setting: add one row for it.
+    [groupName, parameterName, description] = describeExtractionParameter(currentPath);
+    groupNames(end + 1, 1)     = groupName; %#ok<AGROW>
     parameterNames(end + 1, 1) = parameterName; %#ok<AGROW>
-    valueTexts(end + 1, 1) = formatParameterValue(currentValue); %#ok<AGROW>
-    descriptions(end + 1, 1) = description; %#ok<AGROW>
+    valueTexts(end + 1, 1)     = formatParameterValue(currentValue); %#ok<AGROW>
+    descriptions(end + 1, 1)   = description; %#ok<AGROW>
 end
 end
 
@@ -1662,8 +1572,9 @@ function parameterName = makeFriendlyParameterName(rawParameterName)
 % Outputs:
 %   parameterName    : Readable string with spaces between words.
 
-spacedName = regexprep(rawParameterName, ...
-    '([a-z0-9])([A-Z])', '$1 $2');
+% Insert a space before every capital that follows a lower-case letter or
+% digit ('minimumDataWeight' -> 'minimum Data Weight'), then capitalize.
+spacedName = regexprep(rawParameterName, '([a-z0-9])([A-Z])', '$1 $2');
 parameterName = string([upper(spacedName(1)), spacedName(2:end)]);
 end
 
@@ -1680,20 +1591,22 @@ function valueText = formatParameterValue(parameterValue)
 %   valueText      : Scalar string used in the parameter table.
 
 if islogical(parameterValue) && isscalar(parameterValue)
+    % A logical switch is shown as the word true or false.
     if parameterValue
         valueText = "true";
     else
         valueText = "false";
     end
 elseif isnumeric(parameterValue)
+    % Numbers use up to 6 significant digits; arrays are shown as [a, b, ...].
     formattedNumbers = compose('%.6g', double(parameterValue(:).'));
     if isscalar(parameterValue)
         valueText = formattedNumbers;
     else
         valueText = "[" + strjoin(formattedNumbers, ", ") + "]";
     end
-elseif ischar(parameterValue) || ...
-        (isstring(parameterValue) && isscalar(parameterValue))
+elseif ischar(parameterValue) || (isstring(parameterValue) && isscalar(parameterValue))
+    % Text is shown as it is.
     valueText = string(parameterValue);
 else
     % JSONENCODE provides a useful last-resort representation for any future
