@@ -9,6 +9,6 @@
   },
   "output": {
     "saveResults": true,
-    "coarseRegistrationOutputPath": "../outputs"
+    "coarseRegistrationOutputPath": "../../../data/processed/2026-11-19-phantomRadboudumc/measurement_05/bonePreRegistration"
   }
 }

@@ -19,6 +19,6 @@
     "confidence": 0.95
   },
   "output": {
-    "ultrasoundIntersectionOutputPath": "../outputs"
+    "ultrasoundIntersectionOutputPath": "../../../data/processed/2026-11-19-phantomRadboudumc/measurement_05/ultrasoundSpatialProcessing"
   }
 }

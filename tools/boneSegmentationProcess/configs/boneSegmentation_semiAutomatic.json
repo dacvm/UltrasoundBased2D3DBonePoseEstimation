@@ -4,6 +4,6 @@
     "ultrasoundImageFileName": "validSnapshots_20260910_172849.mat"
   },
   "output": {
-    "segmentationOutputPath": "../outputs"
+    "segmentationOutputPath": "../../../data/processed/2026-11-19-phantomRadboudumc/measurement_05/boneSegmentationProcess"
   }
 }
