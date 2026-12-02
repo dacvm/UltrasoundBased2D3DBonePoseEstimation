@@ -172,6 +172,13 @@ optimizationResult = runBonePoseOptimization(initialPoseVector, data, config, in
 % away. The full struct stays in the workspace for closer inspection.
 disp(optimizationResult);
 
+% Shut down the parallel pool now that CMA-ES is done. Every worker holds
+% its own copy of the data, so a large pool takes most of the RAM, and
+% nothing below uses it. Freeing that memory before the metrics and the
+% figures keeps the last steps from running out of memory (a 32-worker run
+% was once killed while saving its figures).
+delete(gcp('nocreate'));
+
 %% STEP 5: MEASURE THE RESULT
 
 % Judge the result with the same four numbers for three poses:
