@@ -169,7 +169,7 @@ The `optimizer` block is optional. A setting that is missing gets the default be
 | `populationSize` | 12 | Number of CMA-ES candidate solutions evaluated in a population. |
 | `maxFunctionEvaluations` | 400 | Function-evaluation budget for each optimization run. |
 | `useParfor` | `true` | Requests parallel candidate evaluation when the Parallel Computing Toolbox and a valid license are available. |
-| `parforWorkers` | 4 | Worker limit passed to the bundled parallel CMA-ES implementation. |
+| `parforWorkers` | 4 | Upper limit on the workers the bundled parallel CMA-ES implementation uses. The parallel pool itself comes from the MATLAB cluster profile; each run prints the pool size and warns when it is smaller than this value. |
 
 Every optimizer setting is one positive number (`useParfor` is `true` or `false`), shared by all runs of an experiment. Bounds and sigmas may be fractional; `populationSize`, `maxFunctionEvaluations`, and `parforWorkers` must be integers.
 

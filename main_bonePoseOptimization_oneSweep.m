@@ -215,9 +215,11 @@ displayBonePoseOptimizationIntersections(data, optimizationResult.result.bestPos
 % measure the best pose of every CMA-ES generation (read from the CMA-ES log
 % in the run folder) and plot the four metrics against the evaluations used.
 % This shows, for example, whether the errors were still dropping when the
-% budget ran out.
+% budget ran out. The plot also shows the start pose and marks the reported
+% best pose at the evaluation where CMA-ES found it (bestever.evals), taking
+% both from poseMetricsTable so the plot and the table always agree.
 progressMetrics = calculateOptimizationProgressMetrics(optimizationResult.run.runFolder, data, validationData);
-plotOptimizationProgressMetrics(progressMetrics, groundTruthMetrics.registrationResidualRmseMm);
+plotOptimizationProgressMetrics(progressMetrics, poseMetricsTable, optimizationResult.cmaes.bestever.evals);
 
 %% STEP 8: SAVE THE RESULT AND THE FIGURES
 
