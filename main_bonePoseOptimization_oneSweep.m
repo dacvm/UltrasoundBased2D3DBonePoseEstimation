@@ -14,14 +14,20 @@
 % What you get after running it:
 %   - Figures of the starting setup: the bone mesh at the coarse pose with
 %     the ultrasound planes in 3D, and the mesh/plane intersections drawn
-%     on the 2D ultrasound images.
+%     on the 2D ultrasound images (one tab per probe placement, 2x3 images).
 %   - Command Window output: the bone, number of images, seed, initial
-%     cost, and the optimization result.
+%     cost, the optimization result, and a table of surface RMSE,
+%     translation error, rotation error and residual RMSE at the start,
+%     best and ground-truth poses.
 %   - Figures of the final result: the estimated bone pose together with
 %     the ground-truth pose in 3D, and the final intersections on the images.
-%   - CMA-ES log files in the experiment.outputFolder given in the JSON.
+%   - A figure of the same four metrics for the best pose of every CMA-ES
+%     generation, to see how the run reached its result.
+%   - In the run folder (inside experiment.outputFolder from the JSON): the
+%     CMA-ES log files, oneSweepResult.mat, and every figure as .fig and .png.
 %   - Workspace variables to inspect further, mainly data, validationData,
-%     initialCost, initialCostDetails, and optimizationResult.
+%     initialCost, initialCostDetails, optimizationResult, poseMetricsTable
+%     and progressMetrics.
 %
 % How to use it:
 %   1. Run it from the project root (it uses relative paths).
@@ -131,7 +137,11 @@ displayBonePoseOptimizationScene(data, initialPoseVector, config, 'Initial Bone 
 % image. If the pose is right, the drawn cut should follow the bright bone
 % edge in the image. It computes the cut itself from the start pose, not
 % from the saved ground truth, so it shows what the optimizer starts with.
-displayBonePoseOptimizationIntersections(data, initialPoseVector, config, 'Initial Bone Pose Optimization Intersections');
+% The images are shown in one tab per probe placement (2x3 images each).
+% The placement names come from validationData.snapshotSources; they only
+% sort the images into tabs and carry no ground-truth pose information.
+displayBonePoseOptimizationIntersections(data, initialPoseVector, config, ...
+    'Initial Bone Pose Optimization Intersections', validationData.snapshotSources);
 
 % bonePoseCostFunction scores how well the bone fits the images at a given
 % pose (lower is better). It is the same function the optimizer calls for
@@ -162,13 +172,30 @@ optimizationResult = runBonePoseOptimization(initialPoseVector, data, config, in
 % away. The full struct stays in the workspace for closer inspection.
 disp(optimizationResult);
 
-% Print the registration residual: the RMSE from the measured ultrasound
-% points to the mesh at the best pose. It shows how well the mesh fits the
-% measurements, but not how close it is to the ground truth.
-fprintf('Registration residual RMSE at the best pose: %.3f mm\n', ...
-    optimizationResult.result.registrationResidualRmseMm);
+%% STEP 5: MEASURE THE RESULT
 
-%% STEP 5: DISPLAY THE FINAL ESTIMATE
+% Judge the result with the same four numbers for three poses:
+%   - Start:       the coarse registration the optimizer started from.
+%   - Best:        the best pose CMA-ES found.
+%   - GroundTruth: the true pose. Its three errors are zero by definition;
+%                  the row is there for its residual.
+% Surface RMSE, translation and rotation error compare with the ground
+% truth, so they are valid only if the ground truth is accurate. The
+% residual compares with the measured ultrasound points and needs no ground
+% truth. If the best pose has a clearly smaller residual than the ground
+% truth, the cost prefers a pose that is not the ground truth, and the
+% remaining error is not only the optimizer's fault.
+groundTruthPoseVector = TMatrixToStateVector(validationData.groundTruthBonePose.T_CT_ref, ...
+                                             data.T_CT_ref_initial, data.pivotPointRef);
+startMetrics       = calculatePoseAccuracyMetrics(initialPoseVector, data, validationData);
+bestMetrics        = calculatePoseAccuracyMetrics(optimizationResult.result.bestPoseVector, data, validationData);
+groundTruthMetrics = calculatePoseAccuracyMetrics(groundTruthPoseVector, data, validationData);
+
+poseMetricsTable = struct2table([startMetrics; bestMetrics; groundTruthMetrics], ...
+                                'RowNames', {'Start', 'Best', 'GroundTruth'});
+disp(poseMetricsTable);
+
+%% STEP 6: DISPLAY THE FINAL ESTIMATE
 
 % Draw the 3D scene again, now at the best pose found by CMA-ES. This time
 % we also pass validationData, so the ground-truth bone is drawn next to the
@@ -180,4 +207,63 @@ displayBonePoseOptimizationScene(data, optimizationResult.result.bestPoseVector,
 % the initial intersection figure: a good result follows the bone edges in
 % the images more closely than the starting pose did.
 displayBonePoseOptimizationIntersections(data, optimizationResult.result.bestPoseVector, config, ...
-    'Final Bone Pose Optimization Intersections');
+    'Final Bone Pose Optimization Intersections', validationData.snapshotSources);
+
+%% STEP 7: FOLLOW THE METRICS THROUGH THE OPTIMIZATION
+
+% The table above only shows where the run ended. To see how it got there,
+% measure the best pose of every CMA-ES generation (read from the CMA-ES log
+% in the run folder) and plot the four metrics against the evaluations used.
+% This shows, for example, whether the errors were still dropping when the
+% budget ran out.
+progressMetrics = calculateOptimizationProgressMetrics(optimizationResult.run.runFolder, data, validationData);
+plotOptimizationProgressMetrics(progressMetrics, groundTruthMetrics.registrationResidualRmseMm);
+
+%% STEP 8: SAVE THE RESULT AND THE FIGURES
+
+% Save everything needed to look at this run again later without running
+% it again: the result, the run config, the ground truth, and both metric
+% tables. "data" is not saved because it is large and can be rebuilt from
+% config with prepareBonePoseOptimizationInputs. Everything goes into the
+% run folder, next to the CMA-ES logs of the same run.
+runFolder = optimizationResult.run.runFolder;
+save(fullfile(runFolder, 'oneSweepResult.mat'), ...
+     'optimizationResult', 'config', 'validationData', 'poseMetricsTable', 'progressMetrics');
+
+% Save every open figure, both as .fig (can be opened and rotated again in
+% MATLAB) and as .png (quick to look at).
+for figureHandle = findobj('Type', 'figure').'
+    saveFigureFiles(figureHandle, runFolder);
+end
+fprintf('Saved the result and the figures in %s\n', runFolder);
+
+
+function saveFigureFiles(figureHandle, outputFolder)
+%SAVEFIGUREFILES Save one figure as .fig and .png files named after the figure.
+% A figure with tabs (the 2D intersection figure) is saved as one .png per
+% tab, because a single picture can only show the tab that is on top.
+%
+% Inputs:
+%   figureHandle - Figure to save.
+%   outputFolder - Folder to write the files into.
+
+fileBaseName = matlab.lang.makeValidName(figureHandle.Name);
+savefig(figureHandle, fullfile(outputFolder, [fileBaseName '.fig']));
+
+placementTabs = findobj(figureHandle, 'Type', 'uitab');
+if isempty(placementTabs)
+    exportgraphics(figureHandle, fullfile(outputFolder, [fileBaseName '.png']));
+    return
+end
+
+% Bring each tab to the front before taking its picture, so it is drawn.
+tabGroup = placementTabs(1).Parent;
+for placementTab = tabGroup.Children.'
+    tabGroup.SelectedTab = placementTab;
+    drawnow;
+    % The tab title is "<placement> (<shown> of <total>)"; the file only needs the placement.
+    placementName = extractBefore(placementTab.Title, ' (');
+    tabFileName   = [fileBaseName '_' placementName '.png'];
+    exportgraphics(placementTab.Children(1), fullfile(outputFolder, tabFileName));
+end
+end
