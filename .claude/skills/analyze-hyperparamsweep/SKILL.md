@@ -44,7 +44,8 @@ Never read any `report.html`.
 Work through every item. When the data cannot answer an item, write "not answerable" and say why.
 
 Keep two kinds of evidence apart throughout:
-- **Ground-truth-free:** what the optimizer and the cost function did (cost, movement, seed agreement).
+- **Ground-truth-free:** what the optimizer and the cost function did (cost, movement, seed agreement,
+  registration residual).
 - **Ground-truth-based:** accuracy (surface RMSE, translation and rotation errors, success rates).
   Always mark these "valid only if the ground truth is accurate". Never take the ground truth for granted.
 
@@ -79,6 +80,11 @@ Keep two kinds of evidence apart throughout:
 - Seed agreement (`seedSpread` group: `medianSeedPairTranslationMm`, `medianSeedPairRotationDeg`):
   interpret it only after checking movement. When runs barely moved, seeds agreeing means
   they all stayed at the start, not that the cost has a clear minimum.
+- Registration residual (`registrationResidual` group: `medianRegistrationResidualRmseMm`,
+  `bestRunRegistrationResidualRmseMm`): how closely the mesh fits the measured ultrasound
+  bone-surface points at the best pose. Read it as a fit check, not as accuracy.
+  If these values are missing or NaN, the experiment was run before the residual existed:
+  write "not available", not a failure.
 
 #### B2. Is the result accurate? (uses ground truth)
 Start this subsection with: "These numbers are valid only if the ground truth is accurate."
@@ -87,6 +93,9 @@ Start this subsection with: "These numbers are valid only if the ground truth is
 - Success rate (surface RMSE ≤ 1 mm) and clinical rate (translation ≤ 1 mm and rotation ≤ 1°).
 - `spearmanBestCostVsSurfaceRmse`: a weak signal only, because cost scales differ between
   combinations. Never base the verdict on it alone.
+- `spearmanResidualVsSurfaceRmse`: do runs that fit the measured points better also land closer
+  to the ground truth? Near +1: the residual can stand in for accuracy on this dataset.
+  Near 0 or negative: a closer fit does not mean a more accurate pose (e.g. noisy or biased points).
 - State the limitation: all runs start from one pose, so this tests one starting point only.
 
 #### Verdict (two parts; same section name in findings.md and report.html)

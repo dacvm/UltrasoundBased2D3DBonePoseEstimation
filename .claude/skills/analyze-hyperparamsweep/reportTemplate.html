@@ -221,7 +221,7 @@ window.REPORT_TEXT = {
   accuracyVerdict: "{{accurate | partly | not accurate}}",
   behaveSentence: `{{One sentence with 2-3 numbers: does the optimization behave?}}`,
   accuracySentence: `{{One sentence with 2-3 numbers: is the result accurate?}}`,
-  health: `{{Section A and B1 narrative: stop reasons, failures, bounds, movement, seed agreement.}}`,
+  health: `{{Section A and B1 narrative: stop reasons, failures, bounds, movement, seed agreement, registration residual.}}`,
   accuracy: `{{Section B2 narrative.}}`,
   hyperparameters: `{{Section C narrative. Stuck: one line on why it cannot be interpreted.}}`,
   nextSteps: `{{Section D as an <ol> list.}}`,
@@ -315,7 +315,7 @@ window.REPORT_TEXT = {
 
     <section id="combinations">
       <h2>Combinations</h2>
-      <p class="lede">Every combination, ranked by median surface RMSE. Click a header to sort, a row to highlight its runs in the charts above.</p>
+      <p class="lede">Every combination, ranked by median surface RMSE. Click a header to sort, a row to highlight its runs in the charts above. Residual columns show the fit to the measured surface points, without the ground truth.</p>
       <div class="table-wrap"><table class="data" id="combination-table"></table></div>
     </section>
 
@@ -497,6 +497,9 @@ window.REPORT_TEXT = {
     tile('Runs that moved from start', pct(fractionMoved), `median ${fmt(statValue('movement', 'medianStartToFinalTranslationMm'))} mm / ${fmt(statValue('movement', 'medianStartToFinalRotationDeg'))}°`, ring(fractionMoved, 'var(--series-moved)')),
     tile('Seed agreement', `${fmt(statValue('seedSpread', 'medianSeedPairTranslationMm'))} mm`, `${fmt(statValue('seedSpread', 'medianSeedPairRotationDeg'))}° · read with movement`,
       gapGlyph(statValue('seedSpread', 'medianSeedPairTranslationMm'), num(statValue('metadata', 'optimizer', 'translationBoundMm')))),
+    // Fit of the mesh to the measured surface points; no ground truth, so it is not accuracy.
+    tile('Registration residual', `${fmt(statValue('registrationResidual', 'medianRegistrationResidualRmseMm'))} mm`,
+      `median · best run ${fmt(statValue('registrationResidual', 'bestRunRegistrationResidualRmseMm'))} mm · fit to the points, not accuracy`),
   ].join('');
 
   const bestRow = stat('accuracy', 'bestMedianSurfaceRmseMm') || {};
@@ -508,6 +511,7 @@ window.REPORT_TEXT = {
     tile('Success rate', pct(successRate), `surface RMSE ≤ ${fmt(successMm, 0)} mm`, ring(successRate, 'var(--good)')),
     tile('Clinical rate', pct(clinicalRate), `≤ ${fmt(statValue('accuracy', 'clinicalTranslationThresholdMm'), 0)} mm and ≤ ${fmt(statValue('accuracy', 'clinicalRotationThresholdDeg'), 0)}°`, ring(clinicalRate, 'var(--good)')),
     tile('Spearman cost vs RMSE', fmt(statValue('costValidity', 'spearmanBestCostVsSurfaceRmse')), 'weak signal only', slopeGlyph(statValue('costValidity', 'spearmanBestCostVsSurfaceRmse'))),
+    tile('Spearman residual vs RMSE', fmt(statValue('registrationResidual', 'spearmanResidualVsSurfaceRmse')), 'can the residual stand in for accuracy?', slopeGlyph(statValue('registrationResidual', 'spearmanResidualVsSurfaceRmse'))),
   ].join('');
 
   // ---------- Search-bound bars ----------
@@ -725,6 +729,8 @@ window.REPORT_TEXT = {
     { key: 'iqrSurfaceRmseMm', label: 'IQR (mm)', num: true },
     { key: 'medianTranslationErrorMm', label: 'Transl. (mm)', num: true },
     { key: 'medianRotationErrorDeg', label: 'Rot. (°)', num: true, d: 1 },
+    { key: 'medianRegistrationResidualRmseMm', label: 'Residual (mm)', num: true },
+    { key: 'iqrRegistrationResidualRmseMm', label: 'Residual IQR (mm)', num: true },
     { key: 'medianBestCost', label: 'Median cost', num: true, d: 3 },
     { key: 'medianStartToFinalTranslationMm', label: 'Moved (mm)', num: true },
     { key: 'medianSeedPairTranslationMm', label: 'Seed pair (mm)', num: true },
