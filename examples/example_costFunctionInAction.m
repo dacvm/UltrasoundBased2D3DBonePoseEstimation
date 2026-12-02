@@ -67,7 +67,9 @@ config = createBonePoseOptimizationRunConfig(experimentSpec, ...
 % Build everything the cost function needs once (mesh, image planes,
 % search trees, smoothed images, start pose, pivot). The cost function
 % only reads from "data", which is why it can be called thousands of times.
-data = prepareBonePoseOptimizationInputs(config);
+% validationData is only used below to sort the 2D images by probe
+% placement; the cost function never sees it.
+[data, validationData] = prepareBonePoseOptimizationInputs(config);
 
 %% STEP 3: SCORE THE START POSE
 
@@ -76,7 +78,8 @@ startPoseVector = zeros(6, 1);
 
 % Show where the bone sits relative to the images, in 3D and on each image.
 displayBonePoseOptimizationScene(data, startPoseVector, config, 'Start pose: scene');
-displayBonePoseOptimizationIntersections(data, startPoseVector, config, 'Start pose: intersections');
+displayBonePoseOptimizationIntersections(data, startPoseVector, config, 'Start pose: intersections', ...
+    validationData.snapshotSources);
 
 % The second output holds the diagnostics of the chosen cost model (for
 % example per-plane evidence or per-point match errors). Their names

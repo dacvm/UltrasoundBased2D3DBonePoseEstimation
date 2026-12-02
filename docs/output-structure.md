@@ -170,20 +170,34 @@ The `/analyze-hyperparamsweep` Claude skill (`.claude/skills/analyze-hyperparams
 
 ## 8. One-sweep output
 
-`main_bonePoseOptimization_oneSweep.m` is for checking one setup interactively. Its results (`optimizationResult`, the initial details, the prepared data, and the validation data) stay in the MATLAB workspace. Save them yourself if you need them.
-
-Only the raw CMA-ES files go to disk, in the folder set by `optimizer.outputFolder`, which is one folder per cost model in the templates:
+`main_bonePoseOptimization_oneSweep.m` is for checking or showing one setup. It leaves its results in the MATLAB workspace (`data`, `validationData`, `optimizationResult`, `poseMetricsTable`, `progressMetrics`) and also saves them, with every figure, in the run folder. The run folder sits in the folder set by `experiment.outputFolder`, which is one folder per cost model in the templates:
 
 ```text
 output/bonePoseOptimization/oneSweeps/<cost-model>/
 └── run_yyyyMMdd_HHmmss/
+    ├── oneSweepResult.mat
+    ├── InitialBonePoseOptimizationSetup.fig / .png
+    ├── InitialBonePoseOptimizationIntersections.fig
+    ├── InitialBonePoseOptimizationIntersections_<placement>.png   (one per probe placement)
+    ├── FinalBonePoseOptimizationResult.fig / .png
+    ├── FinalBonePoseOptimizationIntersections.fig
+    ├── FinalBonePoseOptimizationIntersections_<placement>.png     (one per probe placement)
+    ├── OptimizationProgressMetrics.fig / .png
     ├── variablescmaes.mat
     ├── outcmaes*.dat
     └── functions/optimizers/CMAES/OptData/
         └── OptSaver.mat
 ```
 
-These are the same files as in [Raw CMA-ES files](#6-raw-cma-es-files).
+| File | What it holds |
+| --- | --- |
+| `oneSweepResult.mat` | `optimizationResult` (best pose, cost, transforms, residual, raw CMA-ES output), the run `config`, `validationData` (ground truth), `poseMetricsTable`, and `progressMetrics`. The prepared `data` is not saved because it is large; rebuild it from `config` with `prepareBonePoseOptimizationInputs`. |
+| `poseMetricsTable` (in the MAT file, also printed) | Surface RMSE, translation error and rotation error against the ground truth, and the registration residual against the measured points, at the start, best, and ground-truth poses. The ground-truth row has zero errors by definition; it is there for its residual. |
+| `progressMetrics` (in the MAT file) | The same four metrics for the best pose of every CMA-ES generation, read from `outcmaesxrecentbest.dat`. |
+| `*Intersections*.fig` / `_<placement>.png` | The 2D images with the mesh/plane intersection: one tab per probe placement in the `.fig`, one `.png` per tab. Each tab shows the first 6 images of its placement. |
+| `OptimizationProgressMetrics.fig` / `.png` | The four metrics against the cost evaluations used: the start pose, the best pose of every generation, the reported best pose, and reference lines (1 mm / 1 deg targets, residual at the ground-truth pose). |
+
+The `variablescmaes.mat`, `outcmaes*.dat`, and `OptSaver.mat` files are the same as in [Raw CMA-ES files](#6-raw-cma-es-files).
 
 ## 9. Where to look next
 

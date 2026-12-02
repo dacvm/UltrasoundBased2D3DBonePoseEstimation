@@ -420,7 +420,8 @@ function opts = buildCMAESOptions(cmaesSettings, lowerBounds, upperBounds)
 %   This helper starts from the default cmaes_parfor options, then sets the
 %   project-specific values: bounds, population size, function-evaluation
 %   limit, restart behavior, parfor behavior, save filename, log prefix, and
-%   display settings.
+%   display settings. When parfor is used, it also reports how many workers
+%   the parallel pool really has.
 %
 % Why this helper is necessary:
 %   The external CMA-ES implementation has many options. Keeping option
@@ -458,6 +459,51 @@ end
 if cmaesSettings.useParfor && opts.ParforRun == 0
     warning('runBonePoseOptimization:ParforUnavailable', ...
         'Parallel Computing Toolbox is unavailable, so CMA-ES will run serially.');
+end
+
+% Tell the user how many workers the run really gets. parforWorkers is only
+% an upper limit: the pool itself comes from the MATLAB cluster profile, so
+% asking for more workers than the pool has silently falls back to fewer.
+if opts.ParforRun == 1
+    reportParallelPoolSize(cmaesSettings.parforWorkers);
+end
+end
+
+%% HELPER: REPORT THE PARALLEL POOL SIZE
+
+function reportParallelPoolSize(requestedWorkers)
+%REPORTPARALLELPOOLSIZE Print the pool size and warn when it is smaller than requested.
+%
+% What this helper does:
+%   This helper prints how many workers the parallel pool has next to the
+%   number requested by optimizer.parforWorkers, and warns when the pool is
+%   smaller.
+%
+% Why this helper is necessary:
+%   The external CMA-ES code passes parforWorkers to parfor, which treats it
+%   as a maximum. The real number of workers comes from the cluster profile
+%   and the Parallel Computing Toolbox preferences. Without this check, a
+%   run that asked for 16 workers but got 8 just takes twice as long, and
+%   the reason is only visible as one pool message in the log.
+%
+% Input:
+%   requestedWorkers - optimizer.parforWorkers from the config.
+%
+% When this helper is called:
+%   buildCMAESOptions calls it when CMA-ES will use parfor.
+
+% gcp starts the pool now if none is running. parfor would otherwise start
+% the same pool at the first generation, so this only moves that moment.
+pool = gcp();
+fprintf('Parallel pool: %d workers (optimizer.parforWorkers = %d)\n', pool.NumWorkers, requestedWorkers);
+
+if pool.NumWorkers < requestedWorkers
+    warning('runBonePoseOptimization:FewerWorkersThanRequested', ...
+        ['The parallel pool has %d workers, fewer than the %d set in optimizer.parforWorkers, ' ...
+         'so the run takes longer than planned. The pool size comes from the cluster profile ' ...
+         '(number of workers) and the Parallel Computing Toolbox preferences (preferred pool size); ' ...
+         'raise both to use more workers.'], ...
+        pool.NumWorkers, requestedWorkers);
 end
 end
 

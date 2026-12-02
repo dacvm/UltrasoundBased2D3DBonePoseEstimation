@@ -21,6 +21,7 @@ Gate: **{{stuck / partial / healthy}}** (`fractionRunsCostDecreased` = {{value}}
 - {{numberOptimizerCompleted}} of {{numberOfRuns}} runs completed; stop reasons: {{reason}} {{share}}.
 - Runs that moved from the start: {{fractionRunsMoved}}; median movement {{mm}} mm / {{deg}}°.
 - Seed agreement: {{mm}} mm / {{deg}}°. {{Interpretation, read together with movement.}}
+- Registration residual (fit to the measured surface points, not accuracy): median {{mm}} mm, best run {{mm}} mm.
 <!-- Add a bounds warning here when the start-pose error is above 80% of a search bound (ground-truth caveat). -->
 
 ## Accuracy (uses ground truth)
@@ -28,6 +29,7 @@ Gate: **{{stuck / partial / healthy}}** (`fractionRunsCostDecreased` = {{value}}
 - Best median surface RMSE {{value}} mm ({{combinationId}}); best single run {{value}} mm.
 - Success rate {{value}}, clinical rate {{value}}.
 - Runs that improved on the start pose: {{fractionRunsSurfaceRmseImproved}}.
+- Residual vs surface RMSE (Spearman): {{value}}; {{can / cannot}} the residual stand in for accuracy here.
 
 ## Hyperparameters
 <!-- Stuck: one line explaining why this section can't be interpreted. -->

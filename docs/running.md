@@ -27,7 +27,7 @@ The three scripts have different jobs:
 
 | Script | What it is for | What it leaves behind |
 | --- | --- | --- |
-| `main_bonePoseOptimization_oneSweep.m` | One optimization with one setting and one seed, with figures before and after. Use it to check a setup, debug, or demonstrate the method. | Results in the MATLAB workspace and raw CMA-ES files on disk. |
+| `main_bonePoseOptimization_oneSweep.m` | One optimization with one setting and one seed, with figures before and after. Use it to check a setup, debug, or demonstrate the method. | Results in the MATLAB workspace, plus a run folder under `output/` with the result, a metrics table, and every figure. |
 | `main_bonePoseOptimization_hyperparamSweep.m` | Many optimizations over a grid of settings and seeds, without figures. Use it for actual experiments. | One experiment folder under `output/` with every run saved. |
 | `main_bonePoseOptimization_evaluation.m` | Scores a finished sweep against the ground truth and ranks the settings. | Tables and figure images in the experiment folder, and figures on screen. |
 
@@ -103,7 +103,7 @@ copyfile('config/optconfig_hyperparamSweep_intensityLine.json', 'config/hyperpar
 
 Relative paths are resolved from the repository root, not from MATLAB's current folder. Every block and field of the JSON, and the optimizer settings, are explained in [Required input data](input-data.md#2-the-local-configuration-file).
 
-**Check the optimizer budget.** The one-sweep templates use a small population and evaluation budget so that a check finishes quickly. Raise `optimizer.populationSize` and `optimizer.maxFunctionEvaluations` once you trust the setup, and set `optimizer.parforWorkers` to what your machine can run.
+**Check the optimizer budget.** The one-sweep templates use a small population and evaluation budget so that a check finishes quickly. Raise `optimizer.populationSize` and `optimizer.maxFunctionEvaluations` once you trust the setup, and set `optimizer.parforWorkers` to what your machine can run. `parforWorkers` is only an upper limit: the parallel pool size comes from the MATLAB cluster profile and the Parallel Computing Toolbox preferences. Each run prints the pool size and warns when it is smaller than `parforWorkers`.
 
 ### 2.3. Switching cost model
 
@@ -143,7 +143,7 @@ The scripts add `functions/` to the MATLAB path themselves, so no other setup is
 main_bonePoseOptimization_oneSweep
 ```
 
-The one-sweep workflow requires exactly one hyperparameter combination and one seed. It displays the initial setup and intersections, runs CMA-ES, leaves the numeric result in the MATLAB workspace, and displays the optimized estimate alongside the separately stored validation data.
+The one-sweep workflow requires exactly one hyperparameter combination and one seed. It displays the initial setup and intersections (one tab per probe placement), runs CMA-ES, and displays the optimized estimate alongside the separately stored validation data. It then prints a table of surface RMSE, translation and rotation error, and registration residual at the start, best, and ground-truth poses, plots the same metrics for every CMA-ES generation, and saves the result and all figures in the run folder.
 
 Always do this before a sweep. A sweep can run for hours without figures, so a wrong file or a wrong frame would only show up at the end. One visible run shows it in minutes. Use it to confirm that:
 
@@ -153,7 +153,7 @@ Always do this before a sweep. A sweep can run for hours without figures, so a w
 - The initial and optimized costs are finite.
 - Search bounds, population size, evaluation budget, and parallel settings are practical.
 
-If input preparation stops with an error, the message names the file, variable, or check that failed. [Required input data](input-data.md#31-checks-that-the-files-belong-together) explains each check. The results stay in the workspace; what goes to disk is described in [Output structure](output-structure.md#8-one-sweep-output).
+If input preparation stops with an error, the message names the file, variable, or check that failed. [Required input data](input-data.md#31-checks-that-the-files-belong-together) explains each check. What the run saves is described in [Output structure](output-structure.md#8-one-sweep-output).
 
 ## 5. Run the hyperparameter sweep
 
