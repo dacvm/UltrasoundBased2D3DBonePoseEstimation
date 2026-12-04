@@ -8,7 +8,8 @@ score `R` now uses a Gaussian along depth with a fixed, measured echo thickness.
 (uneven bone brightness) now has a proposed answer: incidence weighting of the sample points
 (see Design history). Reach (O2) is decided: blur the map and rescale it per image. The tissue
 level (O1) is decided: it follows from $b$, $p$, $h$ and $L$, so it adds no setting. O3a is
-decided: keep the 30° facing cut and use a steep incidence weight.
+decided: keep the 30° facing cut and use a steep incidence weight. O3b is decided: keep the
+weighted mean per plane (divide by the sum of the weights), every plane counting equally.
 
 ## Idea in one paragraph
 
@@ -213,7 +214,8 @@ tolerance, weight falls smoothly with the angle. Both act together; see O3a.
 
 **Why a weighted mean, not a weighted sum.** Dividing by $\sum_m w_{im}$ keeps each plane's evidence
 in [0, 1] and stops the optimizer from lowering the cost just by turning the bone so that fewer
-points have high weight.
+points have high weight. It also cancels the overall size of the weights, so turning the bone to
+make all points face the probe more squarely does not by itself change the cost (see O3b).
 
 ## Brightness against incidence (measured, for O3a and O3c)
 
@@ -258,6 +260,50 @@ Figure: `figures/brightnessVsIncidence_m05.png`.
 angle is placed slightly late. Some femur readings beyond 30° come from other bright structures
 inside the ±3 mm window. `tibia_shaft` has too few points near 0° for a per-group curve. One
 session (m05), static pose mode.
+
+## Planes with only grazing points (answer to O3b)
+
+**Problem.** The weighted mean per plane divides by $\sum_m w_{im}$, which cancels the size of the
+weights. A plane whose kept points all lie at 20–30° (weights about 0.13–0.4 for $n = 14$) still
+gets full say in the mean over planes, although those angles read close to background even at the
+marker pose. With the steep $n$ from the measurement above, this could matter.
+
+**Options considered.**
+
+1. Keep the weighted mean; every plane counts equally (kept).
+2. Weight each plane by its mean weight $\bar w_i$ in a normalized mean over planes,
+   $C = 1 - \sum_i \bar w_i E_i / \sum_i \bar w_i$. Rejected: the plane weights depend on the
+   pose and are normalized, so the optimizer could lower the cost by turning the bone so that badly
+   matching planes become grazing and drop out.
+3. Divide by the number of points instead, $E_i = \frac{1}{M_i}\sum_m w_{im}\,\hat B_i(\mathbf{s}_{im})$,
+   so a grazing-only plane has low evidence by itself. Rejected, see below.
+
+**Check** (`checkGrazingOnlyPlanes.m` in this folder, 2026-12-04): all 25 m05 planes at the
+marker-based pose, the real 30° cut, $n = 14$, and as a stand-in for $\hat B$ the brightest pixel
+within ±3 mm along the column, rescaled from $b$ to $p$.
+
+- Only 1 of 25 planes has no point under 15°: `femur_medial` #2, with 7 points (about 0.7 mm of
+  line). All other planes have 31–95% of their points under 15°. The case option 1 handles badly
+  hardly occurs.
+- Rank correlation of the plane evidence with the plane's mean weight $\bar w_i$: 0.66 for the
+  plain mean, 0.48 for option 1, 0.82 for option 3. Under option 3 a plane's evidence is decided
+  mostly by how squarely the bone faces the probe, not by the image. With a steep $n$ that is a
+  bias: $c^{14}$ changes from 0.62 at 15° to 0.81 at 10°, so the optimizer could lower the cost by
+  turning the bone so that more points face the probe, wherever $\hat B$ is not zero, without
+  lining up better with the echo. Option 1 cancels the overall size of the weights, so this pull
+  does not exist.
+- Incidence weighting raises the plane evidence at the marker pose in most planes (for example the
+  `tibia_lateral` planes from about 0.54 to about 0.72), as intended.
+
+**Decision.** Option 1. It leaves a rare, small problem in place and avoids a real bias. Caveats:
+the echo stand-in is not $\hat B$, the marker pose is about 1 mm off the echo, one session only,
+and the option 3 bias is reasoned from these numbers, not yet shown on a cost slice (stage 5 can
+confirm it).
+
+**Separate issue, not part of O3b.** A plane with a very short visible line (like `femur_medial` #2)
+gets the same say as a plane with a 40 mm line. That was already so in `cost_intensityLine`, where
+planes count equally on purpose. If it matters, a minimum line length per plane could be added
+later.
 
 ## Settings
 
@@ -313,6 +359,10 @@ comparison). `boneEchoThicknessMm` goes under `fixedParameters`, not `hyperparam
   tolerance is also one shared setting in the `intersection` block of every config template, so
   changing it would change `intensityLine` and the other models too. Only $n$ is swept; the
   tolerance is not. The value of $n$ stays open (O3c).
+- Planes with only grazing points (O3b, 2026-12-04): keep the weighted mean per plane, dividing by
+  $\sum_m w_{im}$, with every plane counting equally (section Planes with only grazing points). On
+  m05 only 1 of 25 planes is grazing-only, while dividing by the number of points would tie the
+  evidence to geometry and let a steep weight pull the pose toward "facing the probe".
 - Only linear probes for now: the beam runs along $+v$, so $\mathbf{e}_y$ is the beam direction
   everywhere. This assumption is shared with $S$ and with the existing facing filter.
 
@@ -324,10 +374,7 @@ image ($t$ then follows from them).
 
 - **O3 Uneven bone brightness** (dim stretches between saturated spots). Proposed answer: incidence
   weighting (section above). Still open within it:
-  - **O3a** is decided (see Decided).
-  - **O3b Planes with only grazing segments.** A weighted mean gives a plane full say even when all
-    its kept segments are near the tolerance (small weights). Keep that, or let such planes count
-    less (for example by their mean weight)?
+  - **O3a** and **O3b** are decided (see Decided).
   - **O3c Value of $n$.** Measured on m05: the echo half-fades at about 17° (femur) and 19°
     (tibia), which gives $n \approx 16$ and $n \approx 12$. Proposed sweep candidates
     $n \in \{0, 6, 14\}$ instead of $\{0, 2, 4\}$. Still open: the exact values, and whether a
@@ -396,6 +443,9 @@ bone stays bright and the layer lines fade.
 - Phantom femur (frontal): thin layer lines as bright as the bone above it, trailing echoes under the bone.
 - m05 brightness against incidence: echo saturated up to about 15°, half at about 17° (femur) / 19°
   (tibia), nearly gone by 25° (see Brightness against incidence).
+- m05 planes at the marker pose: 1 of 25 has no point under 15° (7 points); plane evidence follows
+  the mean weight with rank correlation 0.48 for the weighted mean and 0.82 when dividing by the
+  number of points (see Planes with only grazing points).
 - Bone echo thickness along depth: under 1 mm in the tibia depth profiles (Figure 5 of the HTML);
   visibly thicker than the layer lines in the phantom femur image. Not yet measured with the O5
   procedure.
@@ -457,3 +507,9 @@ Short record of how the design got here, so later readers see the reasoning, not
   $\{0, 2, 4\}$. Not decided yet.
 - **2026-12-04.** O3a decided: keep the 30° facing cut as a safety limit and let a steep weight do
   the work; only $n$ is swept. O3c (the values of $n$) stays open.
+- **2026-12-04.** O3b decided: keep the weighted mean per plane. Dividing by the number of points
+  was first suggested, because it lets grazing-only planes fade by themselves without a plane
+  weight that could be gamed. The m05 check (`checkGrazingOnlyPlanes.m`) turned that around: such
+  planes are rare (1 of 25, 7 points), and dividing by the number of points ties the evidence to
+  geometry (rank correlation 0.82 with the mean weight), which a steep weight would turn into a pull
+  toward "facing the probe".

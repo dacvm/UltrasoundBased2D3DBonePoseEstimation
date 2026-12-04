@@ -113,7 +113,7 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
 
 <h1>Bone-likelihood intensity cost: method proposal</h1>
 <div class="meta">
-  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided, echo fade with incidence measured, O3a decided) · branch <code>feature/newIntensityCostFunction</code><br>
+  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided, echo fade with incidence measured, O3a and O3b decided) · branch <code>feature/newIntensityCostFunction</code><br>
   Status: method described, not implemented and not yet tested on our data.<br>
   Implementation reference: <a href="notes.md"><code>notes.md</code></a> in this folder (keep both in sync).
 </div>
@@ -907,7 +907,8 @@ mean of the map along its predicted lines:
 \]
 <p>
 Dividing by \(\sum_m w_{im}\) keeps each plane's evidence in [0, 1], and stops the optimizer from lowering the cost just by turning the
-bone so that fewer points carry weight. With \(n = 0\), \(E_i\) is the plain mean.
+bone so that fewer points carry weight. It also cancels the overall size of the weights, so turning the bone to make all points face
+the probe more squarely does not by itself change the cost (section 6.6). With \(n = 0\), \(E_i\) is the plain mean.
 </p>
 
 <h3>6.3 Hard and soft versions of one idea</h3>
@@ -1012,6 +1013,41 @@ The echo half-fades at \(\theta_{1/2} \approx 17°\) (femur) and \(19°\) (tibia
   <div class="callout-title">Caveats</div>
   The display clips near 255, so the true fade inside 0 – 15° is hidden and \(\theta_{1/2}\) is placed slightly late. Some femur
   readings beyond 30° come from other bright structures inside the ±3 mm window. One session (m05), static pose mode.
+</div>
+
+<h3 id="grazingPlanes">6.6 Planes that see the bone only at grazing angles</h3>
+<p>
+The weighted mean of section 6.2 divides by \(\sum_m w_{im}\), which cancels the size of the weights. A plane whose kept points all lie
+at 20 – 30° (weights about 0.13 – 0.4 for \(n = 14\)) therefore still gets full say in the mean over planes, although section 6.5 shows
+that those angles read close to background. Three ways to handle such planes were compared:
+</p>
+<div class="table-wrap"><table>
+  <tr><th>Option</th><th>Plane evidence and cost</th><th>Verdict</th></tr>
+  <tr><td>1. Weighted mean, every plane counts equally</td><td>\(E_i = \dfrac{\sum_m w_{im}\,\hat B_i}{\sum_m w_{im}}\)</td><td>Kept</td></tr>
+  <tr><td>2. Weight each plane by its mean weight \(\bar w_i\)</td><td>\(C = 1 - \dfrac{\sum_i \bar w_i E_i}{\sum_i \bar w_i}\)</td><td>Rejected: the optimizer can turn badly matching planes grazing so they drop out</td></tr>
+  <tr><td>3. Divide by the number of points \(M_i\)</td><td>\(E_i = \dfrac{1}{M_i}\sum_m w_{im}\,\hat B_i\)</td><td>Rejected: ties the evidence to geometry (see below)</td></tr>
+</table></div>
+<p>
+Check on m05 (<code>checkGrazingOnlyPlanes.m</code>): all 25 planes at the marker-based pose, the real 30° cut, \(n = 14\), and as a
+stand-in for \(\hat B\) the brightest pixel within ±3 mm along the column, rescaled from \(b\) to \(p\).
+</p>
+<ul>
+  <li><strong>Grazing-only planes are rare.</strong> Only 1 of 25 has no point under 15°, and it holds just 7 points (about 0.7 mm of
+    line). All other planes have 31 – 95% of their points under 15°.</li>
+  <li><strong>Option 3 follows geometry, not the image.</strong> Rank correlation of the plane evidence with the plane's mean weight
+    \(\bar w_i\): 0.66 for the plain mean, 0.48 for option 1, 0.82 for option 3. With a steep weight (\(c^{14}\) is 0.62 at 15° and 0.81
+    at 10°), option 3 would let the optimizer lower the cost by turning the bone so that more points face the probe, wherever
+    \(\hat B\) is not zero, without lining up better with the echo. Option 1 cancels the overall size of the weights, so this pull does
+    not exist.</li>
+  <li><strong>The weighting helps at the marker pose.</strong> In most planes the weighted evidence is higher than the plain mean, for
+    example about 0.54 → 0.72 in the <code>tibia_lateral</code> planes.</li>
+</ul>
+<div class="callout">
+  <div class="callout-title">Decided (O3b, 2026-12-04): keep the weighted mean, every plane counting equally</div>
+  It leaves a rare, small problem in place and avoids a real bias. Caveats: the echo stand-in is not \(\hat B\), the marker pose is
+  about 1 mm off the echo, one session only, and the bias of option 3 is reasoned from these numbers, not yet shown on a cost slice.
+  A separate, older issue: a plane with a very short visible line gets the same say as one with a 40 mm line, as in
+  <code>cost_intensityLine</code>. A minimum line length per plane could be added later if it matters.
 </div>
 
 <!-- ============================================================ -->
@@ -1153,7 +1189,6 @@ the same bone.
 <h3>9.2 Open points</h3>
 <div class="table-wrap"><table>
   <tr><th>ID</th><th>Question</th><th>Options</th><th>Next step</th></tr>
-  <tr><td>O3b</td><td>Planes with only grazing segments</td><td>Full say in the mean over planes (as now); or count such planes less, e.g. by their mean weight</td><td>Proposed start: full say; revisit if such planes show up</td></tr>
   <tr><td>O3c</td><td>Value of \(n\)</td><td>Measured half-fade gives \(n \approx 12\) – 16; candidates 0, 6, 14</td><td>Choose the sweep values; check whether a power of \(c\) fits the cliff-shaped fade (6.5)</td></tr>
   <tr><td>O4</td><td>Model name and combination with P-IMLOP</td><td>Stand-alone model, combined model like <code>intensityPIMLOP</code>, or both</td><td>Decide after 8.2 – 8.4</td></tr>
   <tr><td>O5</td><td>Measuring the echo thickness \(h\)</td><td>Procedure of section 5.1, only where \(c \approx 1\)</td><td>Measure on our images (8.2)</td></tr>
@@ -1220,6 +1255,8 @@ How the design got here, so later readers see the reasoning, not only the result
     \(n \in \{0, 6, 14\}\). The demo of section 6.4 now allows \(m\) and \(n\) up to 20.</li>
   <li><strong>2026-12-04.</strong> O3a decided: keep the 30° facing cut as a safety limit and let a steep weight do the work; only
     \(n\) is swept. O3c (the values of \(n\)) stays open.</li>
+  <li><strong>2026-12-04.</strong> O3b decided: keep the weighted mean per plane (section 6.6). Dividing by the number of points was
+    first suggested; the m05 check showed grazing-only planes are rare (1 of 25) and that this option would tie the evidence to geometry.</li>
 </ul>
 
 </main>
