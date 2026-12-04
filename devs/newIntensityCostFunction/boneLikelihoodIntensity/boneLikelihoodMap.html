@@ -113,7 +113,7 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
 
 <h1>Bone-likelihood intensity cost: method proposal</h1>
 <div class="meta">
-  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided, echo fade with incidence measured, O3a, O3b and O3c decided) · branch <code>feature/newIntensityCostFunction</code><br>
+  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided, echo fade with incidence measured, O3a, O3b and O3c decided, model name decided) · branch <code>feature/newIntensityCostFunction</code><br>
   Status: method described, not implemented and not yet tested on our data.<br>
   Implementation reference: <a href="notes.md"><code>notes.md</code></a> in this folder (keep both in sync).
 </div>
@@ -848,7 +848,7 @@ only on the image, so it is computed once per image during input preparation and
   statistic like \(b\) and \(p\). The alternative, a capped distance score \(\tfrac{1}{2}(d/\sigma)^2\) from each sample point to the
   nearest bone-like pixel, was dropped: measuring \(d\) needs a target, and deciding which pixels are bone-like is recognition, a
   segmentation step, even in a soft form. Its one advantage, the same unit as the P-IMLOP position term, is left to the weighting of
-  the combined model (O4).
+  a combined model, if one is made later (O4: stand-alone for now).
 </div>
 
 <!-- ============================================================ -->
@@ -1119,23 +1119,31 @@ Nothing else in the optimizer changes: same pose vector, same sampling, same pla
   <tr><td>Map \(R\), \(S\), \(B\), \(\hat B\)</td><td>New function in <code>functions/bonePoseOptimization/inputPreparation/</code>, called from
     <code>prepareBonePoseOptimizationInputs.m</code> next to
     <a href="../../../functions/bonePoseOptimization/inputPreparation/smoothUltrasoundImages.m"><code>smoothUltrasoundImages.m</code></a>;
-    stored under <code>data.extra</code></td><td>Once per image (per hyperparameter combination)</td></tr>
+    stored under <code>data.extra.intensityBoneLikelihood.maps</code></td><td>Once per image (per hyperparameter combination)</td></tr>
   <tr><td>Depth Gaussian for \(\bar I\)</td><td>Reuse <code>blurWithGaussian</code> (now a local function inside <code>smoothUltrasoundImages.m</code>)</td><td>Once per image</td></tr>
-  <tr><td>Sampling, incidence weight, cost</td><td>New evaluator in <code>functions/bonePoseOptimization/costModels/</code>, reusing the sampling of
+  <tr><td>Sampling, incidence weight, cost</td><td>New evaluator <code>cost_intensityBoneLikelihood.m</code> in <code>functions/bonePoseOptimization/costModels/</code>, reusing the sampling of
     <code>cost_intensityLine.m</code>; \(c\) taken from <code>poseEvaluation</code>. No change to <code>functions/2D3Dintersection/</code></td><td>Every cost evaluation</td></tr>
-  <tr><td>Validator, registration, config templates, tests</td><td>Next to the evaluator, as for every cost model</td><td>–</td></tr>
+  <tr><td>Validator, registration, config templates, tests</td><td>Next to the evaluator, as for every cost model:
+    <code>validate_cost_intensityBoneLikelihood.m</code>, a <code>case 'intensityBoneLikelihood'</code> in
+    <code>getBonePoseCostDefinition.m</code>, <code>config/optconfig_*_intensityBoneLikelihood.json</code>,
+    <code>testBonePoseCostIntensityBoneLikelihood.m</code></td><td>–</td></tr>
 </table></div>
 <p>
 Proposed file and config names are in <a href="notes.md"><code>notes.md</code></a> (section "Where the code goes").
 </p>
 
-<h3>7.3 Combining with P-IMLOP</h3>
+<h3>7.3 Model name, and combining with P-IMLOP</h3>
+<div class="callout">
+  <div class="callout-title">Decided (O4, 2026-12-04): a stand-alone cost model named <code>intensityBoneLikelihood</code></div>
+  The <code>intensity</code> prefix groups it with <code>intensityLine</code> and says that it reads only the image. It is a new model
+  next to <code>intensityLine</code>, not a change to it, so the two can be compared on the same data. There is no combined model with
+  P-IMLOP for now. The name "bone-likelihood map" in this document names the map, not the model.
+</div>
 <p>
-The term can be used on its own or as the intensity term of a combined model like <code>intensityPIMLOP</code>,
-\(C = w\, C_B + (1 - w)\, P\). Because \(\hat B\) uses the full 0 – 1 range and is high only near the bone, the term is expected to
-change much more during a run than the current 0.0017, so that the two terms balance at a weight further from 1. This is an
-expectation, not a result: section 8 checks it. The model name and whether it replaces or sits next to <code>intensityPIMLOP</code> are
-open (O4).
+If a combined model is wanted later, it follows the <code>intensityPIMLOP</code> pattern, \(C = w\, C_B + (1 - w)\, P\). Because
+\(\hat B\) uses the full 0 – 1 range and is high only near the bone, the term is expected to change much more during a run than the
+current 0.0017, so that the two terms would balance at a weight further from 1. This is an expectation, not a result: section 8 checks
+it.
 </p>
 
 <h3 id="settings">7.4 Settings</h3>
@@ -1228,7 +1236,6 @@ the same bone.
 <h3>9.2 Open points</h3>
 <div class="table-wrap"><table>
   <tr><th>ID</th><th>Question</th><th>Options</th><th>Next step</th></tr>
-  <tr><td>O4</td><td>Model name and combination with P-IMLOP</td><td>Stand-alone model, combined model like <code>intensityPIMLOP</code>, or both</td><td>Decide after 8.2 – 8.4</td></tr>
   <tr><td>O5</td><td>Measuring the echo thickness \(h\)</td><td>Procedure of section 5.1, only where \(c \approx 1\)</td><td>Measure on our images (8.2)</td></tr>
 </table></div>
 
@@ -1299,6 +1306,9 @@ How the design got here, so later readers see the reasoning, not only the result
     m05 changed the earlier proposal \(\{0, 6, 14\}\): \(n = 6\) is close to off, and the useful limit is set by how many points still
     count, not by the fit to the fade curve. A smooth step behaved like \(n = 24\). The demo of section 6.4 now allows \(m\) and \(n\) up
     to 30.</li>
+  <li><strong>2026-12-04.</strong> O4 decided: a stand-alone cost model named <code>intensityBoneLikelihood</code>, no combined P-IMLOP
+    model for now (section 7.3). Also considered: <code>boneLikelihood</code>, <code>boneEcho</code>, <code>intensityLikelihood</code>.
+    The <code>intensity</code> prefix groups it with <code>intensityLine</code>.</li>
 </ul>
 
 </main>

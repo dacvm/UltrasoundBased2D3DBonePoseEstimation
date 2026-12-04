@@ -41,5 +41,6 @@ the reference and the HTML must be corrected.
   `functions/bonePoseOptimization/inputPreparation/`; the evaluator and its config validator are
   added together in `functions/bonePoseOptimization/costModels/` and registered in
   `getBonePoseCostDefinition.m`; no file loading or plotting inside the cost function.
-- Proposed, not yet decided: add each new term as its own cost model instead of changing
-  `cost_intensityLine.m`, so that old and new can be compared on the same sweep.
+- Add each new term as its own cost model instead of changing `cost_intensityLine.m`, so that old
+  and new can be compared on the same sweep. Decided for the bone-likelihood map (2026-12-04): the
+  stand-alone model `intensityBoneLikelihood`.

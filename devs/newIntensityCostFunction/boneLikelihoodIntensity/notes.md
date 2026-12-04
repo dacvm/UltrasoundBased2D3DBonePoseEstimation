@@ -11,7 +11,8 @@ level (O1) is decided: it follows from $b$, $p$, $h$ and $L$, so it adds no sett
 decided: keep the 30° facing cut and use a steep incidence weight. O3b is decided: keep the
 weighted mean per plane (divide by the sum of the weights), every plane counting equally. O3c is
 decided: keep the shape $w = c^n$ and sweep $n \in \{0, 14, 24\}$, default 14. With that, all of O3
-is decided.
+is decided. O4 is decided: a stand-alone cost model named `intensityBoneLikelihood`; no combined
+model with P-IMLOP for now.
 
 ## Idea in one paragraph
 
@@ -132,7 +133,8 @@ about any pixel.
 a sample point to the nearest bone-like pixel. Measuring $d$ needs a target, and deciding which
 pixels are "bone-like" is recognition (a segmentation step), even in a soft, $B$-weighted form. That
 breaks the rule that the term uses image intensity and filters only. Its one advantage, being in
-the same unit as the P-IMLOP position term, is left to the weighting in the combined model (O4).
+the same unit as the P-IMLOP position term, is left to the weighting of a combined model, if one
+is made later (O4: stand-alone for now).
 
 ## Tissue level (answer to O1)
 
@@ -414,6 +416,12 @@ comparison). `boneEchoThicknessMm` goes under `fixedParameters`, not `hyperparam
   $n \in \{0, 14, 24\}$, default 14 (section Steepness of the incidence weight). On m05 cost slices
   a steeper weight deepens the valley without moving it, at the price of fewer points that count;
   a smooth step gives the same as $n = 24$ with two settings instead of one.
+- Model name and use (O4, 2026-12-04): a stand-alone cost model named `intensityBoneLikelihood`
+  (`cost_intensityBoneLikelihood.m`, `validate_cost_intensityBoneLikelihood.m`). The `intensity`
+  prefix groups it with `intensityLine` and says that it reads only the image. It is a new model
+  next to `intensityLine`, not a change to it, so the two can be compared on the same data. No
+  combined model with P-IMLOP for now; if one is wanted later, it follows the `intensityPIMLOP`
+  pattern ($C = w\,C_B + (1 - w)\,P$).
 - Only linear probes for now: the beam runs along $+v$, so $\mathbf{e}_y$ is the beam direction
   everywhere. This assumption is shared with $S$ and with the existing facing filter.
 
@@ -425,8 +433,6 @@ image ($t$ then follows from them).
 
 - **O3 Uneven bone brightness** is decided in full (incidence weighting; O3a, O3b and O3c under
   Decided). The final value of $n$ comes from the sweep.
-- **O4 Cost model name and how it combines with P-IMLOP** (stand-alone model, and/or a combined
-  model like `intensityPIMLOP`).
 - **O5 Measuring the echo thickness $h$.** Proposed procedure: pick several images per probe
   setting where the bone is clearly visible; take depth profiles across the bone echo (as in
   Figure 5 of the HTML); measure the depth range where the brightness is above
@@ -445,13 +451,13 @@ image ($t$ then follows from them).
 |---|---|---|
 | Map computation | new function in `functions/bonePoseOptimization/inputPreparation/` (for example `computeBoneLikelihoodMaps.m`) | Takes `imagePlanesRef` and the settings only; returns one map per plane, `[column, row]` layout like the images |
 | Depth Gaussian for $\bar I$ | reuse `blurWithGaussian` (now a local function inside `smoothUltrasoundImages.m`) | Either let `smoothUltrasoundImages` accept separate sigmas per axis, or move `blurWithGaussian` to its own file so both callers share it |
-| Call during preparation | `prepareBonePoseOptimizationInputs.m`, next to the `smoothUltrasoundImages` call | Store under `data.extra.<modelName>`, e.g. `data.extra.boneLikelihood.maps`. Preparation runs once per hyperparameter combination, so the maps can depend on hyperparameters |
-| Evaluator | `functions/bonePoseOptimization/costModels/cost_<modelName>.m` | Reuse the sampling from `cost_intensityLine.m`; return the same top-level `details` fields |
+| Call during preparation | `prepareBonePoseOptimizationInputs.m`, next to the `smoothUltrasoundImages` call | Store under `data.extra.intensityBoneLikelihood.maps`. Preparation runs once per hyperparameter combination, so the maps can depend on hyperparameters |
+| Evaluator | `functions/bonePoseOptimization/costModels/cost_intensityBoneLikelihood.m` | Reuse the sampling from `cost_intensityLine.m`; return the same top-level `details` fields |
 | Incidence per sample point | inside the evaluator's sampling loop | `c = poseEvaluation(i).segmentFacingScore(poseEvaluation(i).probeFacingSegmentMask)`; repeat `c(k)` for every sample point placed on segment `k`. No change to `functions/2D3Dintersection/` |
-| Validator | `costModels/validate_cost_<modelName>.m` | Added together with the evaluator |
-| Registration | `costModels/getBonePoseCostDefinition.m` | One new `case` |
-| Config templates | `config/optconfig_oneSweep_<modelName>.json`, `config/optconfig_hyperparamSweep_<modelName>.json` | Scripts read the `.local.json` copies |
-| Tests | `functions/bonePoseOptimization/tests/testBonePoseCost<ModelName>.m` | Function-based, like `testBonePoseCostDispatcher.m` |
+| Validator | `costModels/validate_cost_intensityBoneLikelihood.m` | Added together with the evaluator |
+| Registration | `costModels/getBonePoseCostDefinition.m` | One new `case 'intensityBoneLikelihood'` |
+| Config templates | `config/optconfig_oneSweep_intensityBoneLikelihood.json`, `config/optconfig_hyperparamSweep_intensityBoneLikelihood.json` | Scripts read the `.local.json` copies |
+| Tests | `functions/bonePoseOptimization/tests/testBonePoseCostIntensityBoneLikelihood.m` | Function-based, like `testBonePoseCostDispatcher.m` |
 
 ## Test plan
 
@@ -567,3 +573,8 @@ Short record of how the design got here, so later readers see the reasoning, not
   $n = 6$ is barely different from off (+9% dip), steeper keeps deepening the valley without moving
   it, and the useful limit is set by how many points still count, not by the fit to the fade curve.
   A smooth step in angle was tried and behaved like $n = 24$, so the one-setting power stays.
+- **2026-12-04.** O4 decided: a stand-alone cost model named `intensityBoneLikelihood`, with no
+  combined P-IMLOP model for now. Options considered: `boneLikelihood` (matched the folder and doc
+  names), `intensityBoneLikelihood`, `boneEcho`, `intensityLikelihood`. The `intensity` prefix was
+  chosen so the model groups with `intensityLine` and says that it reads only the image. The design
+  folder and documents keep the name "bone-likelihood map", which names the map, not the model.
