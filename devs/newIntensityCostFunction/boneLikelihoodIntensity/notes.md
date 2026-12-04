@@ -7,7 +7,8 @@ interactive demo are in [`boneLikelihoodMap.html`](boneLikelihoodMap.html); keep
 score `R` now uses a Gaussian along depth with a fixed, measured echo thickness. Open choice O3
 (uneven bone brightness) now has a proposed answer: incidence weighting of the sample points
 (see Design history). Reach (O2) is decided: blur the map and rescale it per image. The tissue
-level (O1) is decided: it follows from $b$, $p$, $h$ and $L$, so it adds no setting.
+level (O1) is decided: it follows from $b$, $p$, $h$ and $L$, so it adds no setting. O3a is
+decided: keep the 30° facing cut and use a steep incidence weight.
 
 ## Idea in one paragraph
 
@@ -305,6 +306,13 @@ comparison). `boneEchoThicknessMm` goes under `fixedParameters`, not `hyperparam
 - Tissue level (O1): $t = b + (p - b)\,h/L$, so one full echo in the window gives $S = 0$
   (section Tissue level). It is computed per image from $b$ and $p$, adds no setting, and is not
   swept. $S$ detects "a real echo below"; telling thin tissue from thick bone stays with $R$.
+- Weight versus facing tolerance (O3a, 2026-12-04): keep `normalFacingToleranceDeg` at 30° as a
+  safety limit and let a steep incidence weight do the work. Reasons: on m05 the echo half-fades
+  at about 17–19° (section Brightness against incidence), so a steep $n$ already gives the 20–30°
+  band little weight (about 0.13 at 30° for $n = 14$), and loosening the cut would add little. The
+  tolerance is also one shared setting in the `intersection` block of every config template, so
+  changing it would change `intensityLine` and the other models too. Only $n$ is swept; the
+  tolerance is not. The value of $n$ stays open (O3c).
 - Only linear probes for now: the beam runs along $+v$, so $\mathbf{e}_y$ is the beam direction
   everywhere. This assumption is shared with $S$ and with the existing facing filter.
 
@@ -316,13 +324,7 @@ image ($t$ then follows from them).
 
 - **O3 Uneven bone brightness** (dim stretches between saturated spots). Proposed answer: incidence
   weighting (section above). Still open within it:
-  - **O3a Weight versus facing tolerance.** The 30° cut and the weight act on the same score $c$.
-    Keep the cut as is, or loosen it and let the weight do the work? Avoid sweeping both widely at
-    once, since their effects overlap. Proposed answer from the m05 measurement (see Brightness
-    against incidence): keep the 30° cut as a safety limit and let a steep weight do the work.
-    With $n = 14$ the weight at 30° is already about 0.13, so loosening the cut adds little.
-    Note: `normalFacingToleranceDeg` is one shared setting (`intersection` block of every config
-    template), so changing it would also change `intensityLine` and the other models.
+  - **O3a** is decided (see Decided).
   - **O3b Planes with only grazing segments.** A weighted mean gives a plane full say even when all
     its kept segments are near the tolerance (small weights). Keep that, or let such planes count
     less (for example by their mean weight)?
@@ -453,3 +455,5 @@ Short record of how the design got here, so later readers see the reasoning, not
   confirmed that: half-fade at about 17° (femur) and 19° (tibia). Proposed for O3a: keep the 30°
   cut, use a steep weight. Proposed for O3c: candidates $n \in \{0, 6, 14\}$ instead of
   $\{0, 2, 4\}$. Not decided yet.
+- **2026-12-04.** O3a decided: keep the 30° facing cut as a safety limit and let a steep weight do
+  the work; only $n$ is swept. O3c (the values of $n$) stays open.

@@ -113,7 +113,7 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
 
 <h1>Bone-likelihood intensity cost: method proposal</h1>
 <div class="meta">
-  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided, echo fade with incidence measured) · branch <code>feature/newIntensityCostFunction</code><br>
+  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided, echo fade with incidence measured, O3a decided) · branch <code>feature/newIntensityCostFunction</code><br>
   Status: method described, not implemented and not yet tested on our data.<br>
   Implementation reference: <a href="notes.md"><code>notes.md</code></a> in this folder (keep both in sync).
 </div>
@@ -914,7 +914,7 @@ bone so that fewer points carry weight. With \(n = 0\), \(E_i\) is the plain mea
 <p>
 Today's facing filter (<code>normalFacingToleranceDeg</code> = 30°) is the hard version of the same idea: weight 1 inside the tolerance,
 0 outside. The incidence weight is the soft version: inside the tolerance, the weight falls smoothly with the angle. Both act on the same
-score \(c\), so their effects overlap (open point O3a, section 9.2).
+score \(c\), so their effects overlap. Decided (O3a, section 6.5): keep the 30° cut and let a steep weight do the work.
 </p>
 
 <h3>6.4 Try it</h3>
@@ -1002,11 +1002,11 @@ The echo half-fades at \(\theta_{1/2} \approx 17°\) (femur) and \(19°\) (tibia
     \(n = 4\).</li>
 </ul>
 <div class="callout">
-  <div class="callout-title">Proposed (O3a, O3c), not decided yet</div>
-  Keep the 30° cut as a safety limit and let a steep weight do the work: with \(n = 14\) the weight at 30° is already about 0.13, so
-  loosening the cut adds little. Sweep \(n \in \{0, 6, 14\}\) instead of \(\{0, 2, 4\}\). Note that
-  <code>normalFacingToleranceDeg</code> is one shared setting in every config template, so changing it would also change
-  <code>intensityLine</code> and the other models.
+  <div class="callout-title">Decided (O3a, 2026-12-04): keep the 30° cut, let a steep weight do the work</div>
+  With \(n = 14\) the weight at 30° is already about 0.13, so loosening the cut would add little. The tolerance
+  <code>normalFacingToleranceDeg</code> is also one shared setting in every config template, so changing it would also change
+  <code>intensityLine</code> and the other models. Only \(n\) is swept, not the tolerance.<br>
+  <strong>Still open (O3c):</strong> the values of \(n\); proposed \(n \in \{0, 6, 14\}\) instead of \(\{0, 2, 4\}\).
 </div>
 <div class="callout warn">
   <div class="callout-title">Caveats</div>
@@ -1153,7 +1153,6 @@ the same bone.
 <h3>9.2 Open points</h3>
 <div class="table-wrap"><table>
   <tr><th>ID</th><th>Question</th><th>Options</th><th>Next step</th></tr>
-  <tr><td>O3a</td><td>Incidence weight versus the 30° facing filter</td><td>Keep the cut and vary \(n\); or loosen the cut and let the weight do the work</td><td>Proposed after the m05 measurement (6.5): keep the cut, use a steep \(n\). Don't sweep both widely, their effects overlap</td></tr>
   <tr><td>O3b</td><td>Planes with only grazing segments</td><td>Full say in the mean over planes (as now); or count such planes less, e.g. by their mean weight</td><td>Proposed start: full say; revisit if such planes show up</td></tr>
   <tr><td>O3c</td><td>Value of \(n\)</td><td>Measured half-fade gives \(n \approx 12\) – 16; candidates 0, 6, 14</td><td>Choose the sweep values; check whether a power of \(c\) fits the cliff-shaped fade (6.5)</td></tr>
   <tr><td>O4</td><td>Model name and combination with P-IMLOP</td><td>Stand-alone model, combined model like <code>intensityPIMLOP</code>, or both</td><td>Decide after 8.2 – 8.4</td></tr>
@@ -1219,6 +1218,8 @@ How the design got here, so later readers see the reasoning, not only the result
   <li><strong>2026-12-04.</strong> Brightness against incidence measured on m05 (section 6.5), because the bright line seemed to appear
     only well within 30°. Confirmed: half-fade at about 17 – 19°. Proposed: keep the 30° cut, steep weight, candidates
     \(n \in \{0, 6, 14\}\). The demo of section 6.4 now allows \(m\) and \(n\) up to 20.</li>
+  <li><strong>2026-12-04.</strong> O3a decided: keep the 30° facing cut as a safety limit and let a steep weight do the work; only
+    \(n\) is swept. O3c (the values of \(n\)) stays open.</li>
 </ul>
 
 </main>
