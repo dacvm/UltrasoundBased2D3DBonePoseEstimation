@@ -22,7 +22,10 @@ function [fixedParameters, hyperparameters] = validate_cost_intensityBoneLikelih
 %                       belowGapMm   - g, gap below the pixel (mm, >= 0);
 %                       belowWindowMm - L, window length (mm, > 0);
 %                       reachSigmaMm - sigma_r, reach blur width (mm, >= 0;
-%                                      0 = no reach step).
+%                                      0 = no reach step);
+%                       incidenceWeightExponent - n, exponent of the
+%                                      incidence weight c^n (>= 0; 0 = plain
+%                                      mean).
 %
 % Outputs:
 %   fixedParameters - Validated fixed settings stored as scalar doubles.
@@ -33,7 +36,7 @@ validateFieldNames(fixedParameters, ...
     {'sampleSpacingMm', 'boneEchoThicknessMm', 'echoPeakPercentile', 'belowWindowMinMm'}, ...
     'cost.fixedParameters');
 validateFieldNames(hyperparameters, ...
-    {'belowGapMm', 'belowWindowMm', 'reachSigmaMm'}, ...
+    {'belowGapMm', 'belowWindowMm', 'reachSigmaMm', 'incidenceWeightExponent'}, ...
     'cost.hyperparameters');
 
 % Lengths must be positive. The percentile must lie above the median,
@@ -47,11 +50,13 @@ validateattributes(fixedParameters.echoPeakPercentile, {'numeric'}, ...
 validateattributes(fixedParameters.belowWindowMinMm, {'numeric'}, ...
     {'scalar', 'real', 'positive', 'finite'}, mfilename, 'cost.fixedParameters.belowWindowMinMm');
 
-% A gap and a reach width of 0 are allowed: both are useful baselines in a
-% sweep. A window must have a length.
+% A gap, a reach width and an exponent of 0 are allowed: all are useful
+% baselines in a sweep (n = 0 reproduces the unweighted mean). A window
+% must have a length.
 validateCandidates(hyperparameters.belowGapMm,    'belowGapMm',    'nonnegative');
 validateCandidates(hyperparameters.belowWindowMm, 'belowWindowMm', 'positive');
 validateCandidates(hyperparameters.reachSigmaMm,  'reachSigmaMm',  'nonnegative');
+validateCandidates(hyperparameters.incidenceWeightExponent, 'incidenceWeightExponent', 'nonnegative');
 
 % A window shorter than L_min is never judged and gives S = 1, so with
 % L_min above a candidate L the nothing-below score would be silently off
@@ -71,7 +76,8 @@ fixedParameters = struct( ...
 hyperparameters = struct( ...
     'belowGapMm',    double(hyperparameters.belowGapMm(:).'), ...
     'belowWindowMm', double(hyperparameters.belowWindowMm(:).'), ...
-    'reachSigmaMm',  double(hyperparameters.reachSigmaMm(:).'));
+    'reachSigmaMm',  double(hyperparameters.reachSigmaMm(:).'), ...
+    'incidenceWeightExponent', double(hyperparameters.incidenceWeightExponent(:).'));
 end
 
 

@@ -37,6 +37,10 @@ function settings = defaultBoneLikelihoodSettings()
 %     sampleSpacingMm     - Distance between sample points along the
 %                           predicted bone line (mm), as in intensityLine.
 %                           Fixed parameter.
+%     incidenceWeightExponent - n: each sample point is weighted by c^n,
+%                           where c is the incidence of its mesh face; 0 =
+%                           plain mean. Hyperparameter, swept over 0, 14,
+%                           24; default 14 (O3c).
 
 % Reflection score R.
 settings.boneEchoThicknessMm = 0.4;
@@ -50,4 +54,7 @@ settings.belowWindowMinMm = 3;
 % Reach step and reading along the predicted bone line.
 settings.reachSigmaMm    = 1.5;
 settings.sampleSpacingMm = 0.1;
+
+% Incidence weighting of the sample points.
+settings.incidenceWeightExponent = 14;
 end
