@@ -12,10 +12,12 @@ Nothing in this folder is implemented in `functions/` yet.
 
 | Folder | Term | Status |
 |---|---|---|
-| `boneLikelihoodIntensity/` | Bone-likelihood map: reflection score × nothing-below score per pixel, read along the predicted bone lines | Designed, not implemented |
+| `boneLikelihoodIntensity/` | Bone-likelihood map: reflection score × nothing-below score per pixel, read along the predicted bone lines | Dev implementation, Stages 0–4, in `boneLikelihoodIntensity/implementation/`; not yet in `functions/` |
 | `assets/katex/` | Local copy of KaTeX 0.16.11 (MIT) so the HTML documents render their equations offline | Shared by all documents here |
 
 Further terms get their own sub-folder next to `boneLikelihoodIntensity/`, with the same two files.
+A term's dev code, before it moves to `functions/`, lives in an `implementation/` folder inside the
+term's folder, with its own README.
 A part of a term (for example the reflection score `R` inside the bone-likelihood map) is documented
 inside that term's folder, not in a folder of its own. Each `notes.md` ends with a short design
 history that records ideas that were merged or dropped.

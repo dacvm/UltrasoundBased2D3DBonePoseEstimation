@@ -67,8 +67,10 @@ addpath(fullfile(implementationFolder, 'functions'));
 
 % The decided settings come from the dev functions, so they are read once
 % those are on the path. The cost settings live in config.cost.parameters,
-% where a run would put them.
+% where a run would put them. This stage studies the reach alone, so the
+% incidence weighting of Stage 4 stays off (n = 0: plain mean per plane).
 settings = defaultBoneLikelihoodSettings();
+settings.incidenceWeightExponent = 0;
 
 % The prepared m05 tibia data and the marker pose, made once by the setup maker.
 setup  = load(fullfile(projectRoot, 'output', 'devs', 'intensityBoneLikelihood', 'devSetup_T.mat'));

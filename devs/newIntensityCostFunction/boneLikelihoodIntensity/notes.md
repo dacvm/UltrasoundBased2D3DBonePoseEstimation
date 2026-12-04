@@ -3,8 +3,10 @@
 Implementation reference for the bone-likelihood intensity term. Background, figures and an
 interactive demo are in [`boneLikelihoodMap.html`](boneLikelihoodMap.html); keep both files in sync.
 
-**Status (2026-12-04):** designed, not implemented. Checked on m05 only with stand-ins (column
-profiles, a map without `S`, the marker pose); the full maps and the cost are not tested yet. The reflection
+**Status (2026-12-04):** implemented in dev, Stages 0–4, in [`implementation/`](implementation/README.md)
+(map function, cost, validator, synthetic tests and one demo per stage, all inside `devs/`). Not yet
+moved to `functions/` or registered. The m05 results of the dev version are under Evidence so far.
+Earlier design checks on m05 used stand-ins (column profiles, a map without `S`, the marker pose). The reflection
 score `R` now uses a Gaussian along depth with a fixed, measured echo thickness. Open choice O3
 (uneven bone brightness) now has a proposed answer: incidence weighting of the sample points
 (see Design history). Reach (O2) is decided: blur the map and rescale it per image. The tissue
@@ -426,7 +428,7 @@ with P-IMLOP; it is not proof of better accuracy.
 | $L$ | `belowWindowMm` | dataset | start at 6 mm (rounded; the earlier 6.4 mm came from the demo's 0.8 mm rows); must stop above the reverberation line (about one bone depth further down) | proposed (hyperparameter) |
 | $L_{\min}$ | `belowWindowMinMm` | dataset | 3 mm | proposed |
 | $n$ | `incidenceWeightExponent` | dataset | 0 = off (plain mean); sweep 0, 14, 24; default 14 (see Steepness of the incidence weight) | decided (hyperparameter) |
-| $\sigma_r$ | `reachSigmaMm` | dataset | width of the reach blur; 0 = off (sharp $B$) | proposed (hyperparameter) |
+| $\sigma_r$ | `reachSigmaMm` | dataset | width of the reach blur; 0 = off (sharp $B$); sweep 1.5, 3, 5; starting value 1.5 mm (deepest valleys on m05, `demo3_reach.m`) | proposed (hyperparameter) |
 
 Config names are proposals; follow the existing `fixedParameters` / `hyperparameters` split in
 `config/optconfig_*.json`. Likely hyperparameters to sweep: `belowGapMm`, `belowWindowMm`, and the
@@ -502,6 +504,9 @@ image ($t$ then follows from them).
 
 ## Where the code goes
 
+The dev versions of the pieces below are in [`implementation/functions/`](implementation/README.md), under the
+same names. This table lists where they go in the move phase.
+
 | Piece | Location | Notes |
 |---|---|---|
 | Map computation | new function in `functions/bonePoseOptimization/inputPreparation/` (for example `computeBoneLikelihoodMaps.m`) | Takes `imagePlanesRef` and the settings only; returns $R$, $S$ and $\hat B$ for every plane, `[column, row]` layout like the images. Demos and checks call it directly to inspect $R$ and $S$ |
@@ -560,6 +565,29 @@ bone stays bright and the layer lines fade.
   Appendix A of the HTML). Measured on m05: 0.43 mm at half height (femur 0.40, tibia 0.45), no thicker than
   other bright lines of the same brightness; $S$ with $h = 0.4$ mm and $g = 3$ mm gives bone a median
   of 0.99 and other bright lines 0.00 (see Echo thickness).
+
+**Dev implementation on m05 tibia** (2026-12-04). Setup: 15 images from `data/processed` and no
+segmentation input. The coarse start is 10.0 mm / 9.5° from the marker pose. Slices run ±10 mm / ±10°
+around the marker pose. Details are in [`implementation/README.md`](implementation/README.md).
+
+- **Maps.** $b = 0$ in every image (black background) and $p$ = 232–254. 69–98% of the bright pixels
+  ($R > 0.5$) keep $B > 0.5$; $S$ mainly removes the upper lines of stacked echoes in the shaft
+  images. With $g = 1$ mm the bone itself fades because of trailing echoes, so 3 mm stands. Deep
+  reverberation lines keep a high $B$; only the pose can reject them.
+- **Baseline `intensityLine`** (σ = 1.5 / 3 / 5 mm): the blurred bone peak is 0.28 / 0.17 / 0.09 of
+  255. Start minus marker cost is 0.009 / −0.002 / −0.003, so at 3 and 5 mm the start scores better
+  than the marker pose.
+- **Reach (plain mean, $n = 0$):** start minus marker is 0.076 / 0.066 / 0.008 / −0.023 for
+  $\sigma_r$ = 0 / 1.5 / 3 / 5 mm. 1.5 mm gives the deepest valleys and is the starting value. At the
+  same 1.3 s per call, the new cost separates start and marker 7× more than `intensityLine` at
+  σ = 1.5 mm.
+- **Incidence weighting** ($\sigma_r = 1.5$ mm): start minus marker is 0.066 / 0.164 / 0.214 for
+  $n$ = 0 / 14 / 24. The lowest point on the straight path from the marker pose to the start moves
+  from 60% to 15% of the way, and turn about x gets a clear valley.
+- **Where the minimum lies.** With every setting, and with `intensityLine` too, the slices are lowest
+  about 2–3 mm off in shift x and 1 mm in shift z. The 1 mm fits the known depth offset of the m05
+  marker pose. The x offset and the weak valley in turn about x without weighting suggest that the
+  images constrain these directions least, and the start error lies mostly along them.
 
 ## References
 
@@ -655,3 +683,10 @@ Short record of how the design got here, so later readers see the reasoning, not
 - **2026-12-04.** `boneLikelihoodMap.html` reorganized: the method sections (5–7) explain the
   concepts and state the chosen values, all m05 checks are collected in section 8 ("Evidence from
   our data"), and the O1–O5 decisions are listed in one table in Appendix B.
+- **2026-12-04.** Dev implementation, Stages 0–4, in `implementation/` (on branch
+  `feature/intensityBoneLikelihood`). Everything is developed in `devs/`, including helper
+  functions: a copy of the Gaussian blur, the slice and path evaluators, and the preparation step
+  `addBoneLikelihoodMapsToData`. Code moves to `functions/` and `examples/` in a later phase. $S$
+  is always on (no switch), so it comes before the cost model. The dev cost is called directly,
+  because registration lives in `functions/`. Framework sweeps move to the move phase. Starting
+  value $\sigma_r = 1.5$ mm, chosen from the m05 slices (see Evidence so far).

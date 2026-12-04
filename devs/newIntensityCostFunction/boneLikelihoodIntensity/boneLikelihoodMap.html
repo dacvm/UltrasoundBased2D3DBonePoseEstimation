@@ -116,8 +116,9 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
 <div class="meta">
   Method description · cost model <code>intensityBoneLikelihood</code> · last revised 2026-12-04 · branch
   <code>feature/newIntensityCostFunction</code><br>
-  Status: design complete, all design choices decided; not implemented yet. Checked on the m05 recordings with stand-ins only
-  (section 8).<br>
+  Status: design complete, all design choices decided. Dev implementation of Stages 0–4 in
+  <a href="implementation/README.md"><code>implementation/</code></a>, with its m05 tibia results in its README and in
+  <code>notes.md</code> (Evidence so far); not yet moved to <code>functions/</code>. Section 8 holds the design checks with stand-ins.<br>
   Implementation reference: <a href="notes.md"><code>notes.md</code></a> in this folder (keep both in sync).
 </div>
 
@@ -868,7 +869,7 @@ step in angle behaved the same and needs two settings), and \(n\) is a hyperpara
   <tr><td>Gap \(g\) (<code>belowGapMm</code>)</td><td>hyperparameter</td><td>sweep, starting at 3 mm</td><td>5.2, 8.2</td></tr>
   <tr><td>Window length \(L\) (<code>belowWindowMm</code>)</td><td>hyperparameter</td><td>sweep, starting at 6 mm</td><td>5.2</td></tr>
   <tr><td>Minimum window \(L_{\min}\) (<code>belowWindowMinMm</code>)</td><td>fixed</td><td>3 mm</td><td>5.2</td></tr>
-  <tr><td>Reach width \(\sigma_r\) (<code>reachSigmaMm</code>)</td><td>hyperparameter</td><td>sweep; 0 = off; 1.5 mm used in the checks</td><td>5.4</td></tr>
+  <tr><td>Reach width \(\sigma_r\) (<code>reachSigmaMm</code>)</td><td>hyperparameter</td><td>sweep 1.5, 3, 5; 0 = off; starting value 1.5 mm (deepest valleys on m05)</td><td>5.4</td></tr>
   <tr><td>Weight exponent \(n\) (<code>incidenceWeightExponent</code>)</td><td>hyperparameter</td><td>sweep \(\{0, 14, 24\}\), default 14; 0 = off</td><td>6.5, 8.5</td></tr>
   <tr><td>Facing filter <code>normalFacingToleranceDeg</code></td><td>existing, shared by all models</td><td>30°, not swept</td><td>6.3</td></tr>
 </table></div>
@@ -1054,10 +1055,10 @@ or change the design before the next.
 </p>
 <div class="table-wrap"><table>
   <tr><th>#</th><th>Check</th><th>Status</th></tr>
-  <tr><td>1</td><td><strong>Unit tests on synthetic images</strong> with known answers (list below)</td><td>To do, with the implementation</td></tr>
+  <tr><td>1</td><td><strong>Unit tests on synthetic images</strong> with known answers (list below)</td><td>Done in dev (23 tests in <code>implementation/tests/</code>)</td></tr>
   <tr><td>2</td><td><strong>Design checks on m05</strong>: echo thickness, \(S\) on column profiles, fade with tilt, grazing planes, weight steepness</td><td>Done (section 8)</td></tr>
-  <tr><td>3</td><td><strong>Full maps on real images</strong>: compute \(R\), \(S\), \(\hat B\) for femur and tibia and check by eye that the bone stays bright and layer lines fade</td><td>Next</td></tr>
-  <tr><td>4</td><td><strong>Cost slices around the start pose</strong> with the real cost: a clear dip, wider than a few millimetres and deeper than today's; helps choose \(\sigma_r\)</td><td>Next (done with a stand-in in 8.5)</td></tr>
+  <tr><td>3</td><td><strong>Full maps on real images</strong>: compute \(R\), \(S\), \(\hat B\) for femur and tibia and check by eye that the bone stays bright and layer lines fade</td><td>Done in dev for the tibia (<code>demo1</code>, <code>demo2</code>); femur waits for its coarse registration</td></tr>
+  <tr><td>4</td><td><strong>Cost slices around the start pose</strong> with the real cost: a clear dip, wider than a few millimetres and deeper than today's; helps choose \(\sigma_r\)</td><td>Done in dev around the marker pose (<code>demo3_reach</code>, <code>demo4</code>): \(\sigma_r = 1.5\) mm chosen as the starting value</td></tr>
   <tr><td>5</td><td><strong>Change during a run</strong>: run the stand-alone model and compare how much it changes against today's 0.0017; if a combined model is made, repeat the balance analysis of section 1.2 (goal: equal contribution at a weight clearly below 0.99). The best poses of the intensity term alone and of P-IMLOP alone should lie close together.</td><td>Later</td></tr>
 </table></div>
 <p>
