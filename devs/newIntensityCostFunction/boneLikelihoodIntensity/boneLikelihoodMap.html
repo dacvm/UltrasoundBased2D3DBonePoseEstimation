@@ -113,7 +113,7 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
 
 <h1>Bone-likelihood intensity cost: method proposal</h1>
 <div class="meta">
-  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided) · branch <code>feature/newIntensityCostFunction</code><br>
+  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided, echo fade with incidence measured) · branch <code>feature/newIntensityCostFunction</code><br>
   Status: method described, not implemented and not yet tested on our data.<br>
   Implementation reference: <a href="notes.md"><code>notes.md</code></a> in this folder (keep both in sync).
 </div>
@@ -945,20 +945,74 @@ tilt as \(c^m\). Shift the predicted line with the pose error and compare the pl
   </div>
   <div class="controls">
     <label for="incM">Echo fades with tilt, \(m\)</label>
-    <input type="range" id="incM" min="0" max="8" step="0.5" value="4" aria-label="Echo fade exponent m">
+    <input type="range" id="incM" min="0" max="20" step="0.5" value="4" aria-label="Echo fade exponent m">
     <span id="incMOut" style="min-width:64px"></span>
   </div>
   <div class="controls">
     <label for="incN">Weight exponent \(n\)</label>
-    <input type="range" id="incN" min="0" max="8" step="0.5" value="4" aria-label="Weight exponent n">
+    <input type="range" id="incN" min="0" max="20" step="0.5" value="4" aria-label="Weight exponent n">
     <span id="incNOut" style="min-width:64px"></span>
   </div>
 </div>
 <p>
 Things to try: with \(n = 0\) the two costs are equal. With \(n \approx 4\) the weighted cost at the correct pose is lower and its dip is
 deeper. With \(m = 0\) (the echo does not fade with tilt) the weighting gains almost nothing: it only helps when the dimness really comes
-from the angle. The demo also ignores the 30° facing filter, so that the effect of the weight alone is visible.
+from the angle. The demo also ignores the 30° facing filter, so that the effect of the weight alone is visible. Our m05 images fade
+much faster than \(m = 4\) (section 6.5): try \(m \approx 14\) with \(n = 0\), 4 and 14.
 </p>
+
+<h3 id="incidenceMeasured">6.5 How fast our echo fades: measured on m05</h3>
+<p>
+How steep the weight must be depends on how fast the bone echo fades as the surface tilts. This was measured on the m05 images
+(<code>validSnapshots_20261130_124456.mat</code>) at the marker-based bone pose, without segmentation or coarse registration
+(<code>measureBrightnessVsIncidence.m</code> in the term folder):
+</p>
+<ul>
+  <li>Every predicted surface point facing the probe, with the tolerance opened to 89° so the fade beyond 30° shows. Per image column
+    only the shallowest predicted surface counts, since the beam does not reach surfaces behind the bone.</li>
+  <li>Brightness: the brightest pixel within ±3 mm along the column, minus the image median. The window absorbs the known 0.6 – 1.6 mm
+    offset between echo and predicted surface.</li>
+  <li>Points binned by the angle \(\theta = \arccos c\); median per bin, relative to the 0 – 5° bin. Femur 2634, tibia 3721 points.</li>
+</ul>
+<figure>
+  <img src="figures/brightnessVsIncidence_m05.png" alt="Two scatter plots, femur and tibia, of echo brightness against the angle between surface normal and beam. The binned median stays near 254 up to 15 degrees, then drops steeply to near zero by 25 degrees, well inside the 30 degree cut.">
+  <figcaption>Figure 6. Echo brightness against the angle between surface normal and beam, m05, marker-based pose. Grey: one point per
+    sample; black: median per 5° bin; red: the 30° facing cut.</figcaption>
+</figure>
+<div class="table-wrap"><table>
+  <tr><th>\(\theta\)</th><th>Femur</th><th>Tibia</th></tr>
+  <tr><td>0 – 15°</td><td>0.88 – 1.00 (saturated)</td><td>1.00 (saturated)</td></tr>
+  <tr><td>15 – 20°</td><td>0.40</td><td>0.60</td></tr>
+  <tr><td>20 – 25°</td><td>0.07</td><td>0.26</td></tr>
+  <tr><td>25 – 30°</td><td>0.00</td><td>0.09</td></tr>
+  <tr><td>beyond 30°</td><td>0.0 – 0.24 (few points, noisy)</td><td>≤ 0.11</td></tr>
+</table></div>
+<p>
+The echo half-fades at \(\theta_{1/2} \approx 17°\) (femur) and \(19°\) (tibia). Choosing \(n\) so that the weight halves there,
+</p>
+\[
+  (\cos\theta_{1/2})^{\,n} = \tfrac12 \quad\Longrightarrow\quad n = \frac{\ln 0.5}{\ln \cos\theta_{1/2}} \approx 16 \text{ (femur)}, \;\; 12 \text{ (tibia)}.
+\]
+<ul>
+  <li>The earlier candidates 0, 2, 4 are far too gentle: \(n = 4\) still gives weight 0.56 at 30°, where the echo is already gone.</li>
+  <li>The 20 – 30° band, about a quarter to a third of the points the 30° cut keeps, reads close to background even at the marker-based
+    pose. That is the drag on the plain mean the weighting is meant to remove.</li>
+  <li>The fade is a cliff, not a slope: saturated up to about 15°, nearly gone by 25°. A power of \(c\) falls from 0° on, so with
+    \(n \approx 14\) it gives about 0.8 at 10° and 0.6 at 15°, where the echo is still fully bright. It still fits much better than
+    \(n = 4\).</li>
+</ul>
+<div class="callout">
+  <div class="callout-title">Proposed (O3a, O3c), not decided yet</div>
+  Keep the 30° cut as a safety limit and let a steep weight do the work: with \(n = 14\) the weight at 30° is already about 0.13, so
+  loosening the cut adds little. Sweep \(n \in \{0, 6, 14\}\) instead of \(\{0, 2, 4\}\). Note that
+  <code>normalFacingToleranceDeg</code> is one shared setting in every config template, so changing it would also change
+  <code>intensityLine</code> and the other models.
+</div>
+<div class="callout warn">
+  <div class="callout-title">Caveats</div>
+  The display clips near 255, so the true fade inside 0 – 15° is hidden and \(\theta_{1/2}\) is placed slightly late. Some femur
+  readings beyond 30° come from other bright structures inside the ±3 mm window. One session (m05), static pose mode.
+</div>
 
 <!-- ============================================================ -->
 <h2 id="cost">7. Final cost and integration</h2>
@@ -1020,7 +1074,7 @@ open (O4).
   <tr><td>Window length \(L\)</td><td>dataset</td><td>Long enough to average out speckle; short enough to stop above the reverberation line, which appears about one bone depth further down (≈ 20 mm in the tibia images).</td><td>6.4 mm</td></tr>
   <tr><td>Minimum window \(L_{\min}\)</td><td>dataset</td><td>A few speckle sizes.</td><td>3 mm</td></tr>
   <tr><td>Reach width \(\sigma_r\)</td><td>dataset</td><td>Width of the blur before the rescale (section 5.4). 0 turns reach off. A hyperparameter, chosen by sweep.</td><td>–</td></tr>
-  <tr><td>Incidence weight exponent \(n\)</td><td>dataset</td><td>0 turns the weighting off. Candidates 0, 2, 4 (section 6, O3c).</td><td>4</td></tr>
+  <tr><td>Incidence weight exponent \(n\)</td><td>dataset</td><td>0 turns the weighting off. Candidates 0, 6, 14 from the m05 measurement (section 6.5, O3c).</td><td>4</td></tr>
 </table></div>
 <p>
 \(b\) and \(p\) are measured automatically from each image and \(t\) follows from them, so nothing is tuned by hand per image.
@@ -1058,7 +1112,8 @@ With \(h\) measured, check the tissue-level fraction \(h/L\) (section 5.2) and t
 <p>
 Along the predicted lines at the start pose, plot the image brightness against \(c\). If the brightness clearly falls with \(c\), the
 weighting has something to correct, and the slope suggests \(n\) (O3c). If it does not, the dim stretches have another cause and
-\(n = 0\) is the honest choice.
+\(n = 0\) is the honest choice. Done on m05 at the marker-based pose (section 6.5): the brightness clearly falls, with half-fade at
+about 17 – 19°.
 </p>
 
 <h3>8.4 Shape of the cost around the start pose</h3>
@@ -1098,9 +1153,9 @@ the same bone.
 <h3>9.2 Open points</h3>
 <div class="table-wrap"><table>
   <tr><th>ID</th><th>Question</th><th>Options</th><th>Next step</th></tr>
-  <tr><td>O3a</td><td>Incidence weight versus the 30° facing filter</td><td>Keep the cut and vary \(n\); or loosen the cut and let the weight do the work</td><td>Proposed start: keep the cut, vary only \(n\). Don't sweep both widely, their effects overlap</td></tr>
+  <tr><td>O3a</td><td>Incidence weight versus the 30° facing filter</td><td>Keep the cut and vary \(n\); or loosen the cut and let the weight do the work</td><td>Proposed after the m05 measurement (6.5): keep the cut, use a steep \(n\). Don't sweep both widely, their effects overlap</td></tr>
   <tr><td>O3b</td><td>Planes with only grazing segments</td><td>Full say in the mean over planes (as now); or count such planes less, e.g. by their mean weight</td><td>Proposed start: full say; revisit if such planes show up</td></tr>
-  <tr><td>O3c</td><td>Value of \(n\)</td><td>Candidates 0, 2, 4</td><td>Brightness against \(c\) on real images (8.3)</td></tr>
+  <tr><td>O3c</td><td>Value of \(n\)</td><td>Measured half-fade gives \(n \approx 12\) – 16; candidates 0, 6, 14</td><td>Choose the sweep values; check whether a power of \(c\) fits the cliff-shaped fade (6.5)</td></tr>
   <tr><td>O4</td><td>Model name and combination with P-IMLOP</td><td>Stand-alone model, combined model like <code>intensityPIMLOP</code>, or both</td><td>Decide after 8.2 – 8.4</td></tr>
   <tr><td>O5</td><td>Measuring the echo thickness \(h\)</td><td>Procedure of section 5.1, only where \(c \approx 1\)</td><td>Measure on our images (8.2)</td></tr>
 </table></div>
@@ -1161,6 +1216,9 @@ How the design got here, so later readers see the reasoning, not only the result
   <li><strong>2026-12-04.</strong> Tissue level (O1) decided: \(t = b + (p - b)\,h/L\). Tissue can be as bright as bone, but bone is
     usually thicker, so thickness stays with \(R\) and \(S\) only detects a real echo below. The percentile candidate was dropped. The
     demo of section 5.2 now uses this rule (\(t \approx 98\) instead of a fixed 45).</li>
+  <li><strong>2026-12-04.</strong> Brightness against incidence measured on m05 (section 6.5), because the bright line seemed to appear
+    only well within 30°. Confirmed: half-fade at about 17 – 19°. Proposed: keep the 30° cut, steep weight, candidates
+    \(n \in \{0, 6, 14\}\). The demo of section 6.4 now allows \(m\) and \(n\) up to 20.</li>
 </ul>
 
 </main>

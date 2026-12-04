@@ -214,6 +214,50 @@ tolerance, weight falls smoothly with the angle. Both act together; see O3a.
 in [0, 1] and stops the optimizer from lowering the cost just by turning the bone so that fewer
 points have high weight.
 
+## Brightness against incidence (measured, for O3a and O3c)
+
+**Question.** How fast does the bone echo fade as the surface tilts away from the beam? That
+sets how steep the weight $w = c^n$ must be.
+
+**Method** (`measureBrightnessVsIncidence.m` in this folder, 2026-12-04):
+
+- Data: m05 export `validSnapshots_20261130_124456.mat` at the marker-based bone pose
+  (`validBonePoses`). No segmentation, no coarse registration.
+- Points: every predicted surface point that faces the probe, with the tolerance opened to 89° so
+  the fade beyond 30° shows. Per image column only the shallowest predicted surface counts; the
+  beam does not reach surfaces behind the bone. Sample spacing 0.2 mm.
+- Brightness: the brightest pixel within ±3 mm along the image column, minus the image median. The
+  window absorbs the known 0.6–1.6 mm offset between echo and predicted surface.
+- Grouping: points binned by the angle $\theta = \arccos c$ in 5° bins; median per bin, relative to
+  the 0–5° bin. Femur 2634 points, tibia 3721 points.
+
+| $\theta$ | Femur | Tibia |
+|---|---|---|
+| 0–15° | 0.88–1.00 (saturated) | 1.00 (saturated) |
+| 15–20° | 0.40 | 0.60 |
+| 20–25° | 0.07 | 0.26 |
+| 25–30° | 0.00 | 0.09 |
+| beyond 30° | 0.0–0.24 (few points, noisy) | ≤ 0.11 |
+
+Figure: `figures/brightnessVsIncidence_m05.png`.
+
+**Results.**
+
+- Half-fade angle $\theta_{1/2} \approx 17°$ (femur) and $19°$ (tibia). Choosing $n$ so that the
+  weight halves there, $n = \ln 0.5 / \ln\cos\theta_{1/2}$, gives $n \approx 16$ and $n \approx 12$.
+  The earlier candidates 0, 2, 4 are far too gentle ($n = 4$ still gives 0.56 at 30°).
+- The 20–30° band, about a quarter to a third of the points the 30° cut keeps, reads close to
+  background even at the marker-based pose. This is the drag on the plain mean that incidence
+  weighting is meant to remove.
+- The fade is a cliff, not a slope: saturated up to about 15°, nearly gone by 25°. A power of $c$
+  falls from 0° on, so with $n \approx 14$ it gives about 0.8 at 10° and 0.6 at 15°, where the echo
+  is still fully bright. It still fits the data much better than $n = 4$.
+
+**Caveats.** The display clips near 255, so the true fade inside 0–15° is hidden and the half-fade
+angle is placed slightly late. Some femur readings beyond 30° come from other bright structures
+inside the ±3 mm window. `tibia_shaft` has too few points near 0° for a per-group curve. One
+session (m05), static pose mode.
+
 ## Settings
 
 | Setting | Proposed config name | Set per | Rule or default | Status |
@@ -225,7 +269,7 @@ points have high weight.
 | $g$ | `belowGapMm` | dataset | just larger than bone band + trailing echoes ($\tau$); 0.8–4 mm | to measure |
 | $L$ | `belowWindowMm` | dataset | 6.4 mm; must stop above the reverberation line (about one bone depth further down) | proposed |
 | $L_{\min}$ | `belowWindowMinMm` | dataset | 3 mm | proposed |
-| $n$ | `incidenceWeightExponent` | dataset | 0 = off (plain mean); candidates 0, 2, 4 | proposed |
+| $n$ | `incidenceWeightExponent` | dataset | 0 = off (plain mean); candidates 0, 6, 14 from the m05 measurement (see Brightness against incidence) | proposed (measured) |
 | $\sigma_r$ | `reachSigmaMm` | dataset | width of the reach blur; 0 = off (sharp $B$) | proposed (hyperparameter) |
 
 Config names are proposals; follow the existing `fixedParameters` / `hyperparameters` split in
@@ -274,12 +318,18 @@ image ($t$ then follows from them).
   weighting (section above). Still open within it:
   - **O3a Weight versus facing tolerance.** The 30° cut and the weight act on the same score $c$.
     Keep the cut as is, or loosen it and let the weight do the work? Avoid sweeping both widely at
-    once, since their effects overlap.
+    once, since their effects overlap. Proposed answer from the m05 measurement (see Brightness
+    against incidence): keep the 30° cut as a safety limit and let a steep weight do the work.
+    With $n = 14$ the weight at 30° is already about 0.13, so loosening the cut adds little.
+    Note: `normalFacingToleranceDeg` is one shared setting (`intersection` block of every config
+    template), so changing it would also change `intensityLine` and the other models.
   - **O3b Planes with only grazing segments.** A weighted mean gives a plane full say even when all
     its kept segments are near the tolerance (small weights). Keep that, or let such planes count
     less (for example by their mean weight)?
-  - **O3c Value of $n$.** Depends on how fast the echo fades with tilt in our images; check
-    brightness against $c$ along predicted lines on real images before sweeping.
+  - **O3c Value of $n$.** Measured on m05: the echo half-fades at about 17° (femur) and 19°
+    (tibia), which gives $n \approx 16$ and $n \approx 12$. Proposed sweep candidates
+    $n \in \{0, 6, 14\}$ instead of $\{0, 2, 4\}$. Still open: the exact values, and whether a
+    power of $c$ is the right shape (the measured fade is a cliff, see below).
 - **O4 Cost model name and how it combines with P-IMLOP** (stand-alone model, and/or a combined
   model like `intensityPIMLOP`).
 - **O5 Measuring the echo thickness $h$.** Proposed procedure: pick several images per probe
@@ -342,6 +392,8 @@ bone stays bright and the layer lines fade.
   σ = 1.5 / 3 / 5 mm, background 0.06. Level 3–10 mm below the echo ≈ 16 (background) in most
   images; above 16–31. Lateral images #1–3 show texture on both sides.
 - Phantom femur (frontal): thin layer lines as bright as the bone above it, trailing echoes under the bone.
+- m05 brightness against incidence: echo saturated up to about 15°, half at about 17° (femur) / 19°
+  (tibia), nearly gone by 25° (see Brightness against incidence).
 - Bone echo thickness along depth: under 1 mm in the tibia depth profiles (Figure 5 of the HTML);
   visibly thicker than the layer lines in the phantom femur image. Not yet measured with the O5
   procedure.
@@ -396,3 +448,8 @@ Short record of how the design got here, so later readers see the reasoning, not
   below, which gives a level with a physical meaning and no new setting. The percentile candidate
   was dropped. The HTML demo of section 5.2 now uses this rule ($t \approx 98$ instead of a fixed 45),
   so its layer line is told apart mainly by $R$.
+- **2026-12-04.** Brightness against incidence measured on m05 (`measureBrightnessVsIncidence.m`),
+  prompted by the observation that the bright line seems to appear only well within 30°. It
+  confirmed that: half-fade at about 17° (femur) and 19° (tibia). Proposed for O3a: keep the 30°
+  cut, use a steep weight. Proposed for O3c: candidates $n \in \{0, 6, 14\}$ instead of
+  $\{0, 2, 4\}$. Not decided yet.
