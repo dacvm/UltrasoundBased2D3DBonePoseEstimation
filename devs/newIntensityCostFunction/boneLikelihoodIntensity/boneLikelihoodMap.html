@@ -113,7 +113,7 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
 
 <h1>Bone-likelihood intensity cost: method proposal</h1>
 <div class="meta">
-  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided, echo fade with incidence measured, O3a, O3b and O3c decided, model name decided) · branch <code>feature/newIntensityCostFunction</code><br>
+  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided, echo fade with incidence measured, O3a, O3b and O3c decided, model name decided, echo thickness measured) · branch <code>feature/newIntensityCostFunction</code><br>
   Status: method described, not implemented and not yet tested on our data.<br>
   Implementation reference: <a href="notes.md"><code>notes.md</code></a> in this folder (keep both in sync).
 </div>
@@ -576,20 +576,42 @@ sound pulse is) and the scanner setting, plus the roughness and tilt of the surf
 parameter</strong> (<code>boneEchoThicknessMm</code>, under <code>fixedParameters</code>), set by us from our own images and
 measured again when the probe or scanner setting changes. It is given in mm, so it does not depend on the pixel size.
 </p>
-<p>Proposed way to measure it, once per probe setting (open point O5):</p>
-<ol>
-  <li>Pick several images where the bone is clearly visible.</li>
-  <li>Take brightness profiles along depth across the bone echo, as in Figure 5, only where the bone surface runs roughly across the
-    image (square to the beam, \(c \approx 1\) in the terms of section 6). A sloped surface looks thicker along the column than it is.</li>
-  <li>Measure the depth range where the brightness is above halfway between the background and the echo peak.</li>
-  <li>Use the median over the images.</li>
-</ol>
 <p>
-This is a one-off measurement by a person, not a step in the pipeline, and it uses no segmentation output.
-\(h\) is not swept as a hyperparameter for now: judging a sweep needs accurate ground truth, which we don't have yet; the seed
-scatter in the last sweep (about 0.7 mm) is likely larger than its effect; and its effect is tangled with the reach choice.
-A small check sweep (0.5×, 1× and 2× the measured value) can follow once new ground truth exists.
+How it was measured on m05 (<code>measureBoneEchoThickness.m</code>), by script rather than by a person picking profiles, and with no
+segmentation output:
 </p>
+<ol>
+  <li>At the marker-based bone pose, predict where the bone surface lies in each image column and how squarely it faces the beam.</li>
+  <li>In each column, find the echo peak within ±3 mm of the predicted surface (the echo sits about 1 mm off the prediction).</li>
+  <li>Measure the depth range where the brightness is above halfway between the background and the echo peak, on the stored image
+    (clipping included, because \(R\) reads the stored image).</li>
+  <li>Use only places where the surface faces the beam within 10° (\(c \approx 1\)): a sloped surface looks thicker along the column
+    than it is. Take the median.</li>
+</ol>
+<div class="table-wrap"><table>
+  <tr><th></th><th>Points</th><th>Median width at half height</th><th>IQR</th></tr>
+  <tr><td>Femur</td><td>875</td><td>0.40 mm</td><td>0.29 – 0.51 mm</td></tr>
+  <tr><td>Tibia</td><td>1288</td><td>0.45 mm</td><td>0.36 – 0.52 mm</td></tr>
+  <tr><td>All</td><td>2163</td><td>0.43 mm</td><td>0.33 – 0.52 mm</td></tr>
+</table></div>
+<ul>
+  <li>Femur and tibia differ by less than their spread, so one value serves both. The width does not grow with tilt over 0 – 30°.</li>
+  <li>Clipping widens the measurement: saturated echoes 0.47 mm, unsaturated 0.30 mm.</li>
+  <li>24% of the bone echoes have a trailing echo above half height within 3 mm below them.</li>
+  <li><strong>The bone echo is not thicker than other bright lines of the same brightness.</strong> Bright lines at least 3 mm above
+    the bone measure 0.27 mm against 0.42 mm for bone, but at matched peak brightness the widths are the same (for example 0.28 against
+    0.27 mm at peaks of 100 – 150). The bone only looks thicker because it saturates (56% of bone echoes clipped, 0% of the other
+    lines). On this probe the thickness clue of \(R\) therefore adds nothing beyond brightness, and telling bone from layer lines rests
+    mostly on \(S\), which does that well (section 5.2).</li>
+</ul>
+<div class="callout">
+  <div class="callout-title">Decided (O5, 2026-12-04): \(h = 0.4\) mm, measured on m05</div>
+  The measured median, 0.43 mm, rounded; one value for both bones. Then \(\sigma_d = h/\sqrt{2\pi} \approx 0.16\) mm, about 3 pixels,
+  so \(R\) is close to the rescaled image brightness. Rerun <code>measureBoneEchoThickness.m</code> when the probe or scanner settings
+  change. \(h\) is not swept for now: its effect is small next to the seed scatter, and a check sweep (0.5×, 1×, 2×) can follow once
+  the ground truth is accurate. The demos below keep \(h = 2.4\) mm so the effects are easy to see; it is an illustration, not our
+  probe. Caveats: one session, at the marker pose (about 1 mm off the echo).
+</div>
 
 <h4>Relation to the current intensity term</h4>
 <p>
@@ -730,6 +752,9 @@ In our tibia images the bone lies at 12 – 21 mm in a 48 mm deep image, so the 
 Tissue cannot be told from bone by brightness alone: a tissue line can be as bright as bone. Bone is usually thicker, though, and
 thickness is already the job of \(R\) (section 5.1). So \(S\) does not try to describe "typical tissue". It only has to notice that
 a real echo lies below. The case that matters most is a tissue line above the bone, whose window contains the bone echo itself.
+(Correction after the O5 measurement, section 5.1: on m05 the bone echo is no thicker than other bright lines of the same brightness;
+it only looks thicker because it saturates. The rule below still works, and \(S\) carries most of the job of telling bone from layer
+lines.)
 </p>
 <p>
 A window of length \(L\) that holds exactly one full echo of thickness \(h\) and peak \(p\) on background \(b\) has the mean
@@ -747,7 +772,7 @@ A window of length \(L\) that holds exactly one full echo of thickness \(h\) and
 </ul>
 <div class="table-wrap"><table>
   <tr><th>Echo thickness \(h\)</th><th>\(\dfrac{t - b}{p - b}\) with \(L = 6.4\) mm</th></tr>
-  <tr><td>1 mm (September tibia)</td><td>0.16</td></tr>
+  <tr><td>0.4 mm (measured on m05, O5)</td><td>0.0625</td></tr>
   <tr><td>2.4 mm (demo value)</td><td>0.38</td></tr>
 </table></div>
 <div class="callout">
@@ -755,9 +780,9 @@ A window of length \(L\) that holds exactly one full echo of thickness \(h\) and
   The rule has a physical meaning ("one full echo below gives \(S = 0\)"), classifies no pixel, and adds nothing to tune or sweep.
   The earlier candidate, a percentile of the pixels above background, was dropped: its percentile has no physical meaning, it is
   sensitive when tissue is only a few grey levels above background (16 – 31 against 16 in the September tibia images), and it
-  describes typical tissue, which is not what \(S\) needs. Sanity check once \(h\) is measured: if the fraction falls outside about
-  0.1 – 0.4, look at the femur images first. Below 0.1, faint speckle alone pushes \(S\) to 0; above 0.4, a layer line with the bone
-  echo under it keeps a high \(S\).
+  describes typical tissue, which is not what \(S\) needs. Checked on m05 with the measured \(h = 0.4\) mm (fraction 0.0625; an
+  earlier guessed sanity range of 0.1 – 0.4 is dropped): along single column profiles, bone echoes get a median \(S\) of 0.99 with a
+  3 mm gap (0.77 with 1 mm), other bright lines above the bone 0.00. The 3 mm gap is the better start because of trailing echoes.
 </div>
 <div class="callout warn">
   <div class="callout-title">What no pixel filter solves</div>
@@ -801,7 +826,8 @@ white = 1, black = 0.
 <p>
 Things to try: compare the layer line with the bone; tick "Trailing echoes" and see the bone fade in the \(B\) map at
 \(g = 0.8\) mm; then raise the gap to 4 mm and see it return. Demo settings: \(\Delta_v = 0.8\) mm, \(b = 16\), \(p = 235\),
-\(h = 2.4\) mm (\(\sigma_d \approx 0.96\) mm), \(L = 6.4\) mm, so \(t = b + (p - b)\,h/L \approx 98\). The layer line has only
+\(h = 2.4\) mm (\(\sigma_d \approx 0.96\) mm; an illustration, our probe measures 0.4 mm), \(L = 6.4\) mm, so
+\(t = b + (p - b)\,h/L \approx 98\). The layer line has only
 faint speckle below, so it is told apart from the bone mainly by \(R\) (it is thin), while \(S\) stays fairly high for it.
 </p>
 
@@ -1152,8 +1178,8 @@ it.
   <tr><td>Background \(b\)</td><td>image</td><td>Median of the image; most pixels are empty background.</td><td>16</td></tr>
   <tr><td>Echo peak \(p\)</td><td>image</td><td>A high percentile, e.g. the 99.9th. Our echoes clip at about 235.</td><td>235</td></tr>
   <tr><td>Tissue level \(t\)</td><td>image</td><td>Computed: \(t = b + (p - b)\,h/L\), the window mean with one full echo below (section 5.2, O1). No setting of its own.</td><td>≈ 98</td></tr>
-  <tr><td>Echo thickness \(h\) (sets \(\sigma_d\))</td><td>probe and scanner setting</td><td>Fixed parameter, measured once on our images (section 5.1, O5). Not swept.</td><td>2.4 mm (\(\sigma_d \approx 0.96\) mm)</td></tr>
-  <tr><td>Gap \(g\)</td><td>dataset</td><td>Just larger than the bone band plus trailing echoes, \(\tau\).</td><td>0.8 – 4 mm</td></tr>
+  <tr><td>Echo thickness \(h\) (sets \(\sigma_d\))</td><td>probe and scanner setting</td><td>Fixed parameter: 0.4 mm, measured on m05 (section 5.1, O5). Not swept.</td><td>2.4 mm (\(\sigma_d \approx 0.96\) mm), an illustration</td></tr>
+  <tr><td>Gap \(g\)</td><td>dataset</td><td>Just larger than the bone band plus trailing echoes, \(\tau\). Start at 3 mm (m05: trailing echoes under 24% of bone echoes; section 5.2).</td><td>0.8 – 4 mm</td></tr>
   <tr><td>Window length \(L\)</td><td>dataset</td><td>Long enough to average out speckle; short enough to stop above the reverberation line, which appears about one bone depth further down (≈ 20 mm in the tibia images).</td><td>6.4 mm</td></tr>
   <tr><td>Minimum window \(L_{\min}\)</td><td>dataset</td><td>A few speckle sizes.</td><td>3 mm</td></tr>
   <tr><td>Reach width \(\sigma_r\)</td><td>dataset</td><td>Width of the blur before the rescale (section 5.4). 0 turns reach off. A hyperparameter, chosen by sweep.</td><td>–</td></tr>
@@ -1187,8 +1213,8 @@ Synthetic images with known answers, so the tests need no ground truth (full lis
 <h3>8.2 Maps on real images</h3>
 <p>
 Compute \(R\), \(S\) and \(B\) for the phantom femur and tibia images and check by eye that the bone stays bright and the layer lines
-fade. This is also where the open measurements are made: the echo thickness \(h\) (O5) and the trailing-echo depth \(\tau\) for the gap.
-With \(h\) measured, check the tissue-level fraction \(h/L\) (section 5.2) and that layer lines with an echo below get a low \(S\).
+fade. The echo thickness \(h\) (O5, section 5.1) and a first check of \(S\) along single column profiles (section 5.2) are already done
+on m05; the full maps are the next step.
 </p>
 
 <h3>8.3 Brightness against incidence</h3>
@@ -1219,9 +1245,11 @@ the same bone.
 
 <h3>9.1 Limitations</h3>
 <ul>
-  <li><strong>Not tested.</strong> Nothing here has been computed on our real images yet (section 8.2 is the first check).</li>
-  <li><strong>Thin bone echo in the tibia images.</strong> Where the bone echo is as thin as the layer lines, \(R\) does not tell them
-    apart (section 5.1).</li>
+  <li><strong>Not tested as a cost.</strong> The checks on m05 (sections 5.1, 5.2, 6.5 – 6.7) used stand-ins: column profiles, a map
+    without \(S\), the marker pose. The full maps and the cost itself have not been computed yet (section 8.2 is the next check).</li>
+  <li><strong>\(R\) does not tell bone from layer lines by thickness.</strong> On m05 the bone echo is about 0.4 mm thick and no thicker
+    than other bright lines of the same brightness (section 5.1), so \(R\) separates only by brightness and \(S\) does most of the
+    work.</li>
   <li><strong>"Nothing below" is a weak difference in some images.</strong> In the tibia images the level 3 – 10 mm below the echo was
     about 16 (background) in nearly every image, but the level above was only slightly higher (17 – 31). The three lateral tibia images
     show texture both above and below (Appendix A).</li>
@@ -1234,10 +1262,10 @@ the same bone.
 </ul>
 
 <h3>9.2 Open points</h3>
-<div class="table-wrap"><table>
-  <tr><th>ID</th><th>Question</th><th>Options</th><th>Next step</th></tr>
-  <tr><td>O5</td><td>Measuring the echo thickness \(h\)</td><td>Procedure of section 5.1, only where \(c \approx 1\)</td><td>Measure on our images (8.2)</td></tr>
-</table></div>
+<p>
+None. All design choices (O1 – O5) are decided; see the "Decided" boxes in sections 5 – 7 and Appendix B. What remains are the values
+of the hyperparameters \(\sigma_r\), \(n\), \(g\) and \(L\), which come from sweeps (section 8).
+</p>
 
 <!-- ============================================================ -->
 <h2 id="refs">10. References</h2>
@@ -1309,6 +1337,10 @@ How the design got here, so later readers see the reasoning, not only the result
   <li><strong>2026-12-04.</strong> O4 decided: a stand-alone cost model named <code>intensityBoneLikelihood</code>, no combined P-IMLOP
     model for now (section 7.3). Also considered: <code>boneLikelihood</code>, <code>boneEcho</code>, <code>intensityLikelihood</code>.
     The <code>intensity</code> prefix groups it with <code>intensityLine</code>.</li>
+  <li><strong>2026-12-04.</strong> O5 decided: \(h = 0.4\) mm, measured on m05 by script (section 5.1) instead of by hand; median
+    0.43 mm, rounded. The earlier guesses (1 mm, 2.4 mm) were 2 – 6 times too large. It also corrected the premise of O1: the bone
+    echo is no thicker than other bright lines of the same brightness, it only saturates more. The O1 rule still works, so it stays;
+    its guessed sanity range is dropped, and 3 mm is proposed as the starting gap. All open points are now decided.</li>
 </ul>
 
 </main>
