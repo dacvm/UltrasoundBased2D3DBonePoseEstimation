@@ -588,6 +588,13 @@ around the marker pose. Details are in [`implementation/README.md`](implementati
   about 2–3 mm off in shift x and 1 mm in shift z. The 1 mm fits the known depth offset of the m05
   marker pose. The x offset and the weak valley in turn about x without weighting suggest that the
   images constrain these directions least, and the start error lies mostly along them.
+- **CMA-ES from the coarse start** (Stage 5, `demo5_runFromCoarseStart.m`): population 12, 600
+  evaluations, 2 seeds per combination. The start is 10.6 mm (surface RMS) from the marker pose.
+  - Without weighting, the new cost and `intensityLine` both end 6–9 mm away.
+  - $n = 24$ with $\sigma_r$ = 3 or 5 mm is the only setting where both seeds agree: 4.0–4.8 mm,
+    with the bone origin 1.0–1.4 mm and 2.5–3.1° off.
+  - In 19 of 20 runs the best cost is lower than the cost at the marker pose. The remaining
+    distance therefore lies in the cost (or in the marker pose), not in the search.
 
 ## References
 
