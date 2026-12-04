@@ -3,10 +3,11 @@
 Implementation reference for the bone-likelihood intensity term. Background, figures and an
 interactive demo are in [`boneLikelihoodMap.html`](boneLikelihoodMap.html); keep both files in sync.
 
-**Status (2026-11-30):** designed, not implemented, not yet tested on real images. The reflection
+**Status (2026-12-04):** designed, not implemented, not yet tested on real images. The reflection
 score `R` now uses a Gaussian along depth with a fixed, measured echo thickness. Open choice O3
 (uneven bone brightness) now has a proposed answer: incidence weighting of the sample points
-(see Design history). Reach (O2) is decided: blur the map and rescale it per image.
+(see Design history). Reach (O2) is decided: blur the map and rescale it per image. The tissue
+level (O1) is decided: it follows from $b$, $p$, $h$ and $L$, so it adds no setting.
 
 ## Idea in one paragraph
 
@@ -25,7 +26,8 @@ dim even at the correct pose. No segmentation output is used anywhere.
 |---|---|---|
 | $I(u,v)$ | Image brightness; column $u$, row $v$ (row grows with depth). Code: `plane.image(u, v)`, stored `[column, row]` | 0–255 |
 | $N_v$, $\Delta_v$ | Number of rows; pixel height $H / N_v$ | –, mm |
-| $b$, $p$, $t$ | Background, echo peak and tissue levels of one image | 0–255 |
+| $b$, $p$ | Background and echo peak levels of one image | 0–255 |
+| $t$ | Tissue level: mean window brightness that counts as "a full echo below", $t = b + (p - b)\,h/L$ (see Tissue level) | 0–255 |
 | $h$ | Bone echo thickness along depth, measured on our images (width at half height) | mm |
 | $\sigma_d$ | Standard deviation of the depth Gaussian in $R$, $\sigma_d = h/\sqrt{2\pi} \approx h/2.5$ | mm |
 | $\sigma_r$ | Standard deviation of the 2D reach blur applied to $B$ (see Reach) | mm |
@@ -128,6 +130,44 @@ pixels are "bone-like" is recognition (a segmentation step), even in a soft, $B$
 breaks the rule that the term uses image intensity and filters only. Its one advantage, being in
 the same unit as the P-IMLOP position term, is left to the weighting in the combined model (O4).
 
+## Tissue level (answer to O1)
+
+**Problem.** $S$ needs a level $t$ at which the window below a pixel counts as "clearly something
+there". Tissue cannot be told from bone by brightness alone: a tissue line can be as bright as
+bone. Any rule must also use no segmentation and no per-image tuning.
+
+**Split of jobs.** Brightness and thickness are the job of $R$: it averages over the echo
+thickness $h$, so a thin tissue line scores lower than a thick bone band of the same brightness.
+$S$ only has to notice that a real echo lies below. The case that matters most is a tissue line
+above the bone, whose window contains the bone echo itself.
+
+**Answer.** Set $t$ to the mean the window has when it holds exactly one full echo of thickness
+$h$ and peak $p$ on background $b$:
+
+$$t = b + (p - b)\,\frac{h}{L}
+\qquad\Longleftrightarrow\qquad
+\frac{t - b}{p - b} = \frac{h}{L}$$
+
+- One full echo in the window gives $S \approx 0$ ("a real echo below, not the bone surface").
+- Faint speckle below lowers $S$ only partly, so noise or weak tissue under the bone does not
+  wipe out its score. This also makes trailing echoes less harmful than with a low $t$.
+- No new setting: $b$ and $p$ are per-image statistics, $h$ is measured once (O5) and $L$ is
+  already a setting. No pixel is classified, so it stays filters only.
+
+**Expected values** with $L = 6.4$ mm: $(t-b)/(p-b) = 0.16$ for $h = 1$ mm (September tibia) and
+$0.38$ for $h = 2.4$ mm (demo value). Sanity check in stage 4: if the measured $h$ puts the
+fraction outside about 0.1–0.4, look at the femur images before accepting it. Below 0.1, faint
+speckle alone pushes $S$ to 0; above 0.4, a layer line with the bone echo under it keeps a high $S$.
+
+**Not solved by any pixel filter.** Bright, thick tissue with nothing below looks like bone to
+both $R$ and $S$. Only the pose can separate that case: the predicted line has the bone's shape,
+and incidence weighting favours where the bone should be bright.
+
+**Rejected: a percentile of the pixels above background.** It needs a choice of percentile that
+has no physical meaning, it is sensitive when tissue is only a few grey levels above background
+(16–31 against 16 in the September tibia images), and it tries to describe "typical tissue",
+which is not what $S$ needs.
+
 ## Incidence weighting (answer to O3)
 
 **Problem.** Bone reflects sound like a mirror. Where the beam hits the surface squarely, the echo
@@ -180,7 +220,7 @@ points have high weight.
 |---|---|---|---|---|
 | $b$ | – (computed) | image | median of the image | proposed |
 | $p$ | `echoPeakPercentile` | image | 99.9th percentile of the image | proposed |
-| $t$ | – | image | open, see O1 | **open** |
+| $t$ | – (computed) | image | $b + (p - b)\,h/L$, see Tissue level | decided |
 | $h$ → $\sigma_d$ | `boneEchoThicknessMm` | probe and scanner setting | Fixed parameter, measured once by hand (O5); 2.4 mm in the demos | decided (value to measure) |
 | $g$ | `belowGapMm` | dataset | just larger than bone band + trailing echoes ($\tau$); 0.8–4 mm | to measure |
 | $L$ | `belowWindowMm` | dataset | 6.4 mm; must stop above the reverberation line (about one bone depth further down) | proposed |
@@ -218,17 +258,18 @@ comparison). `boneEchoThicknessMm` goes under `fixedParameters`, not `hyperparam
 - Reach (O2): blur $B$ with a Gaussian of width $\sigma_r$ and rescale each map by its own maximum
   (section Reach). The distance-based score is dropped because finding "bone-like" pixels is
   recognition. $\sigma_r$ is a hyperparameter; its value is still to be chosen by sweep.
+- Tissue level (O1): $t = b + (p - b)\,h/L$, so one full echo in the window gives $S = 0$
+  (section Tissue level). It is computed per image from $b$ and $p$, adds no setting, and is not
+  swept. $S$ detects "a real echo below"; telling thin tissue from thick bone stays with $R$.
 - Only linear probes for now: the beam runs along $+v$, so $\mathbf{e}_y$ is the beam direction
   everywhere. This assumption is shared with $S$ and with the existing facing filter.
 
 Proposed defaults (recommended, not yet confirmed): the bottom-edge rule ($L_{\min}$, otherwise
-$S = 1$), and measuring $b$, $p$ (and $t$) automatically per image so that nothing is tuned by
-hand per image.
+$S = 1$), and measuring $b$ and $p$ automatically per image so that nothing is tuned by hand per
+image ($t$ then follows from them).
 
 ## Open choices
 
-- **O1 Tissue level $t$.** Needs a rule that uses no segmentation. Candidate: a percentile of the
-  pixels above background. Check on femur and tibia images before deciding.
 - **O3 Uneven bone brightness** (dim stretches between saturated spots). Proposed answer: incidence
   weighting (section above). Still open within it:
   - **O3a Weight versus facing tolerance.** The 30° cut and the weight act on the same score $c$.
@@ -274,7 +315,8 @@ Synthetic images with known answers, so the tests need no ground truth:
 1. **Single column, exact values.** Background 16 with one bright band: check $R$, $\mu$, $S$, $B$ by hand.
    A thin line ($\tau \ll \sigma_d$) peaks at $R \approx \tau/h$; a band with $T \ge 2h$ peaks at $R \approx 1$.
    Smoothing is along depth only: an image that varies only sideways is unchanged by $\bar I$.
-2. **Layer vs bone.** Bright line with speckle below versus bright band with background below: $B$ of the bone is clearly higher.
+2. **Layer vs bone.** Bright line with a bone-like echo below versus bright band with background below: $B$ of the bone is clearly higher.
+   A thin line with only faint speckle below is separated mainly by $R$ (thin), not by $S$.
 3. **Trailing echoes.** Faint echoes 2–4 mm under the bone: small $g$ lowers the bone's $S$; $g \ge \tau$ restores it.
 4. **Bottom edge.** Pixel whose window is shorter than $L_{\min}$ gets $S = 1$; partial window uses only rows inside the image.
 5. **Shapes and ranges.** $R$, $S$, $B$ have the image size and lie in [0, 1].
@@ -286,6 +328,8 @@ Synthetic images with known answers, so the tests need no ground truth:
    off minus cost at the correct pose) is deeper.
 10. **Incidence alignment.** On a small mesh, the weight attached to each sample point equals the
     facing score of the segment it was placed on.
+11. **Tissue level.** A window holding exactly one echo of thickness $h$ at level $p$ on background
+    $b$ gives $\mu = t$ and so $S = 0$; a window of pure background gives $S = 1$.
 
 Then, on real data: compute $R$, $S$, $B$ for the femur and tibia images and check by eye that the
 bone stays bright and the layer lines fade.
@@ -347,3 +391,8 @@ Short record of how the design got here, so later readers see the reasoning, not
 - **2026-11-30.** O2 decided: blur and rescale. The distance-based score was dropped because it
   needs to know which pixels are bone-like, which is recognition, and the term must not depend on
   segmentation in any form.
+- **2026-12-04.** O1 decided: $t = b + (p - b)\,h/L$. Starting point: tissue can be as bright as
+  bone, but bone is usually thicker. So thickness stays with $R$, and $S$ only detects a real echo
+  below, which gives a level with a physical meaning and no new setting. The percentile candidate
+  was dropped. The HTML demo of section 5.2 now uses this rule ($t \approx 98$ instead of a fixed 45),
+  so its layer line is told apart mainly by $R$.

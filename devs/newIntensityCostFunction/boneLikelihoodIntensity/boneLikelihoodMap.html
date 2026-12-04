@@ -113,7 +113,7 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
 
 <h1>Bone-likelihood intensity cost: method proposal</h1>
 <div class="meta">
-  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided) · branch <code>feature/newIntensityCostFunction</code><br>
+  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided) · branch <code>feature/newIntensityCostFunction</code><br>
   Status: method described, not implemented and not yet tested on our data.<br>
   Implementation reference: <a href="notes.md"><code>notes.md</code></a> in this folder (keep both in sync).
 </div>
@@ -406,7 +406,7 @@ comparison: \(n = 0\) gives every point weight 1, and \(S = 1\) everywhere reduc
   <tr><td>\(\Delta_v\)</td><td>Pixel height (depth per row), \(H / N_v\)</td><td>mm</td></tr>
   <tr><td>\(b\)</td><td>Background level: brightness of empty, sound-free regions</td><td>grey level</td></tr>
   <tr><td>\(p\)</td><td>Echo peak level: brightness of a strong echo</td><td>grey level</td></tr>
-  <tr><td>\(t\)</td><td>Tissue level: typical brightness of soft-tissue speckle</td><td>grey level</td></tr>
+  <tr><td>\(t\)</td><td>Tissue level: mean window brightness that counts as "a full echo below", \(t = b + (p - b)\,h/L\) (section 5.2)</td><td>grey level</td></tr>
   <tr><td>\(h\)</td><td>Thickness of the bone echo along depth, measured on our images (width at half height)</td><td>mm</td></tr>
   <tr><td>\(\sigma_d\)</td><td>Width of the depth Gaussian in \(R\), \(\sigma_d = h / \sqrt{2\pi} \approx h / 2.5\)</td><td>mm</td></tr>
   <tr><td>\(j\), \(k_j\)</td><td>Row offset from the current pixel in the depth average (0 = the pixel itself, + = deeper); Gaussian weight of that row</td><td>rows, –</td></tr>
@@ -623,7 +623,8 @@ Average the brightness in the window:
   \mu(u, v) = \frac{1}{|\mathcal{W}(u, v)|} \sum_{v' \in \mathcal{W}(u, v)} I(u, v').
 \]
 <p>
-Compare this average with two reference levels: the background \(b\) ("truly empty") and the tissue level \(t\) ("clearly tissue"):
+Compare this average with two reference levels: the background \(b\) ("truly empty") and the tissue level \(t\) ("a real echo
+lies below", chosen below):
 </p>
 \[
   S(u, v) =
@@ -634,7 +635,8 @@ Compare this average with two reference levels: the background \(b\) ("truly emp
 \]
 <ul>
   <li>Window as dark as the background: \(S = 1\), "nothing below me, I could be bone".</li>
-  <li>Window as bright as tissue or brighter: \(S = 0\), "there is tissue under me, I am probably not bone".</li>
+  <li>Window as bright as \(t\) or brighter: \(S = 0\), "there is a real echo under me, I am probably not bone".</li>
+  <li>Faint speckle below: \(S\) only somewhat below 1.</li>
 </ul>
 
 <h4>The dark stripe above bright structures</h4>
@@ -723,6 +725,46 @@ of the window falls outside the image, where nothing is known. The rule in the d
 In our tibia images the bone lies at 12 – 21 mm in a 48 mm deep image, so the bottom edge rarely matters.
 </p>
 
+<h4 id="tissue">Tissue level \(t\)</h4>
+<p>
+Tissue cannot be told from bone by brightness alone: a tissue line can be as bright as bone. Bone is usually thicker, though, and
+thickness is already the job of \(R\) (section 5.1). So \(S\) does not try to describe "typical tissue". It only has to notice that
+a real echo lies below. The case that matters most is a tissue line above the bone, whose window contains the bone echo itself.
+</p>
+<p>
+A window of length \(L\) that holds exactly one full echo of thickness \(h\) and peak \(p\) on background \(b\) has the mean
+\(b + (p - b)\,h/L\). That is the tissue level:
+</p>
+\[
+  t = b + (p - b)\,\frac{h}{L}
+  \qquad\Longleftrightarrow\qquad
+  \frac{t - b}{p - b} = \frac{h}{L}.
+\]
+<ul>
+  <li>One full echo in the window gives \(S \approx 0\).</li>
+  <li>Faint speckle or trailing echoes below lower \(S\) only partly, so noise under the bone does not wipe out its score.</li>
+  <li>No new setting: \(b\) and \(p\) come from each image, \(h\) is measured once (O5), and \(L\) is already a setting.</li>
+</ul>
+<div class="table-wrap"><table>
+  <tr><th>Echo thickness \(h\)</th><th>\(\dfrac{t - b}{p - b}\) with \(L = 6.4\) mm</th></tr>
+  <tr><td>1 mm (September tibia)</td><td>0.16</td></tr>
+  <tr><td>2.4 mm (demo value)</td><td>0.38</td></tr>
+</table></div>
+<div class="callout">
+  <div class="callout-title">Decided (O1, 2026-12-04): the tissue level follows from \(b\), \(p\), \(h\) and \(L\)</div>
+  The rule has a physical meaning ("one full echo below gives \(S = 0\)"), classifies no pixel, and adds nothing to tune or sweep.
+  The earlier candidate, a percentile of the pixels above background, was dropped: its percentile has no physical meaning, it is
+  sensitive when tissue is only a few grey levels above background (16 – 31 against 16 in the September tibia images), and it
+  describes typical tissue, which is not what \(S\) needs. Sanity check once \(h\) is measured: if the fraction falls outside about
+  0.1 – 0.4, look at the femur images first. Below 0.1, faint speckle alone pushes \(S\) to 0; above 0.4, a layer line with the bone
+  echo under it keeps a high \(S\).
+</div>
+<div class="callout warn">
+  <div class="callout-title">What no pixel filter solves</div>
+  Bright, thick tissue with nothing below looks like bone to both \(R\) and \(S\). Only the pose can separate that case: the predicted
+  line has the bone's shape, and incidence weighting (section 6) favours where the bone should be bright.
+</div>
+
 <h4>Try it</h4>
 <p>
 A made-up image with a thin layer line at 8 mm, tissue speckle, and a bone band at 32 mm. Click a pixel in any of the four
@@ -759,7 +801,8 @@ white = 1, black = 0.
 <p>
 Things to try: compare the layer line with the bone; tick "Trailing echoes" and see the bone fade in the \(B\) map at
 \(g = 0.8\) mm; then raise the gap to 4 mm and see it return. Demo settings: \(\Delta_v = 0.8\) mm, \(b = 16\), \(p = 235\),
-\(t = 45\), \(h = 2.4\) mm (\(\sigma_d \approx 0.96\) mm), \(L = 6.4\) mm.
+\(h = 2.4\) mm (\(\sigma_d \approx 0.96\) mm), \(L = 6.4\) mm, so \(t = b + (p - b)\,h/L \approx 98\). The layer line has only
+faint speckle below, so it is told apart from the bone mainly by \(R\) (it is thin), while \(S\) stays fairly high for it.
 </p>
 
 <h3 id="combine">5.3 Bone-likelihood \(B = R \cdot S\)</h3>
@@ -776,7 +819,7 @@ not a matrix product). A pixel scores high only when both clues agree:
 <div class="table-wrap"><table>
   <tr><th>Pixel</th><th>\(R\)</th><th>\(S\)</th><th>\(B\)</th></tr>
   <tr><td>Bone band</td><td>high (bright, thick)</td><td>high (empty below)</td><td>high</td></tr>
-  <tr><td>Thin layer line</td><td>medium</td><td>lower (speckle below)</td><td>low</td></tr>
+  <tr><td>Thin layer line</td><td>low to medium (thin)</td><td>low if an echo lies below, fairly high over faint speckle</td><td>low</td></tr>
   <tr><td>Speckle in tissue</td><td>low</td><td>medium</td><td>low</td></tr>
   <tr><td>Background below the bone</td><td>0</td><td>high</td><td>0</td></tr>
 </table></div>
@@ -971,7 +1014,7 @@ open (O4).
   <tr><th>Setting</th><th>Set per</th><th>How to choose it</th><th>Demo value</th></tr>
   <tr><td>Background \(b\)</td><td>image</td><td>Median of the image; most pixels are empty background.</td><td>16</td></tr>
   <tr><td>Echo peak \(p\)</td><td>image</td><td>A high percentile, e.g. the 99.9th. Our echoes clip at about 235.</td><td>235</td></tr>
-  <tr><td>Tissue level \(t\)</td><td>image</td><td>Typical speckle brightness. Open (O1): a rule that needs no segmentation, e.g. a percentile of the pixels above background.</td><td>45</td></tr>
+  <tr><td>Tissue level \(t\)</td><td>image</td><td>Computed: \(t = b + (p - b)\,h/L\), the window mean with one full echo below (section 5.2, O1). No setting of its own.</td><td>≈ 98</td></tr>
   <tr><td>Echo thickness \(h\) (sets \(\sigma_d\))</td><td>probe and scanner setting</td><td>Fixed parameter, measured once on our images (section 5.1, O5). Not swept.</td><td>2.4 mm (\(\sigma_d \approx 0.96\) mm)</td></tr>
   <tr><td>Gap \(g\)</td><td>dataset</td><td>Just larger than the bone band plus trailing echoes, \(\tau\).</td><td>0.8 – 4 mm</td></tr>
   <tr><td>Window length \(L\)</td><td>dataset</td><td>Long enough to average out speckle; short enough to stop above the reverberation line, which appears about one bone depth further down (≈ 20 mm in the tibia images).</td><td>6.4 mm</td></tr>
@@ -980,7 +1023,7 @@ open (O4).
   <tr><td>Incidence weight exponent \(n\)</td><td>dataset</td><td>0 turns the weighting off. Candidates 0, 2, 4 (section 6, O3c).</td><td>4</td></tr>
 </table></div>
 <p>
-\(b\), \(p\) and \(t\) are measured automatically from each image, so nothing is tuned by hand per image.
+\(b\) and \(p\) are measured automatically from each image and \(t\) follows from them, so nothing is tuned by hand per image.
 </p>
 
 <!-- ============================================================ -->
@@ -996,7 +1039,8 @@ Synthetic images with known answers, so the tests need no ground truth (full lis
 </p>
 <ul>
   <li>Exact values of \(R\), \(S\), \(B\) for a single column; a thin line peaks at \(R \approx \tau/h\), a thick band at \(R \approx 1\).</li>
-  <li>Layer line with speckle below versus bone band with background below: \(B\) of the bone is clearly higher.</li>
+  <li>Layer line with a bone-like echo below versus bone band with background below: \(B\) of the bone is clearly higher. A window
+    holding exactly one echo of thickness \(h\) gives \(S = 0\) (tissue level).</li>
   <li>Trailing echoes: a small gap lowers the bone's \(S\); \(g \ge \tau\) restores it. Bottom-edge rule as in section 5.2.</li>
   <li>The map function receives no segmentation fields; the cost runs on data without <code>boneSurfaceMeasurements</code>.</li>
   <li>With \(n = 0\) the cost equals the plain-mean cost exactly; on a curved bone whose echo fades with tilt, the weighted dip is deeper.</li>
@@ -1006,8 +1050,8 @@ Synthetic images with known answers, so the tests need no ground truth (full lis
 <h3>8.2 Maps on real images</h3>
 <p>
 Compute \(R\), \(S\) and \(B\) for the phantom femur and tibia images and check by eye that the bone stays bright and the layer lines
-fade. This is also where the open measurements are made: the echo thickness \(h\) (O5), the trailing-echo depth \(\tau\) for the gap, and
-a candidate rule for the tissue level \(t\) (O1).
+fade. This is also where the open measurements are made: the echo thickness \(h\) (O5) and the trailing-echo depth \(\tau\) for the gap.
+With \(h\) measured, check the tissue-level fraction \(h/L\) (section 5.2) and that layer lines with an echo below get a low \(S\).
 </p>
 
 <h3>8.3 Brightness against incidence</h3>
@@ -1054,7 +1098,6 @@ the same bone.
 <h3>9.2 Open points</h3>
 <div class="table-wrap"><table>
   <tr><th>ID</th><th>Question</th><th>Options</th><th>Next step</th></tr>
-  <tr><td>O1</td><td>Tissue level \(t\)</td><td>A rule without segmentation, e.g. a percentile of the pixels above background</td><td>Try on femur and tibia images (8.2)</td></tr>
   <tr><td>O3a</td><td>Incidence weight versus the 30° facing filter</td><td>Keep the cut and vary \(n\); or loosen the cut and let the weight do the work</td><td>Proposed start: keep the cut, vary only \(n\). Don't sweep both widely, their effects overlap</td></tr>
   <tr><td>O3b</td><td>Planes with only grazing segments</td><td>Full say in the mean over planes (as now); or count such planes less, e.g. by their mean weight</td><td>Proposed start: full say; revisit if such planes show up</td></tr>
   <tr><td>O3c</td><td>Value of \(n\)</td><td>Candidates 0, 2, 4</td><td>Brightness against \(c\) on real images (8.3)</td></tr>
@@ -1115,6 +1158,9 @@ How the design got here, so later readers see the reasoning, not only the result
     parts of the method, and incidence weighting is one of them rather than an add-on.</li>
   <li><strong>2026-11-30.</strong> Reach (O2) decided: blur and rescale. The distance-based score was dropped because finding
     bone-like pixels is recognition, and the term must not depend on segmentation in any form.</li>
+  <li><strong>2026-12-04.</strong> Tissue level (O1) decided: \(t = b + (p - b)\,h/L\). Tissue can be as bright as bone, but bone is
+    usually thicker, so thickness stays with \(R\) and \(S\) only detects a real echo below. The percentile candidate was dropped. The
+    demo of section 5.2 now uses this rule (\(t \approx 98\) instead of a fixed 45).</li>
 </ul>
 
 </main>
@@ -1141,7 +1187,8 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 
 (function () {
-  const W = 40, H = 60, MM = 0.8, F = 16, P = 235, T = 45, LEN = 8;
+  // Tissue level from the rule t = b + (p - b) * h / L (O1), with h = 2.4 mm and L = LEN * MM = 6.4 mm.
+  const W = 40, H = 60, MM = 0.8, F = 16, P = 235, LEN = 8, T = F + (P - F) * 2.4 / (LEN * MM);
   const GS = (2.4 / Math.sqrt(2 * Math.PI)) / MM, GK = Math.ceil(3 * GS);
   let seed = 7;
   const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
@@ -1201,7 +1248,7 @@ document.addEventListener('DOMContentLoaded', function () {
     h += `<text x="${x0}" y="236" font-size="12" fill="var(--muted)">0 mm</text>`;
     h += `<text x="${x1}" y="236" text-anchor="end" font-size="12" fill="var(--muted)">48 mm deep</text>`;
     h += `<text x="${x0 - 6}" y="${Y(F) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">b 16</text>`;
-    h += `<text x="${x0 - 6}" y="${Y(T) + 4}" text-anchor="end" font-size="11" fill="#1D9E75">t 45</text>`;
+    h += `<text x="${x0 - 6}" y="${Y(T) + 4}" text-anchor="end" font-size="11" fill="#1D9E75">t ${Math.round(T)}</text>`;
     h += `<text x="${x0 - 6}" y="${Y(P) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">p 235</text>`;
     h += `<text x="${(x0 + x1) / 2}" y="14" text-anchor="middle" font-size="12" fill="var(--muted)">Brightness down column ${col}: orange = pixel, green = window</text>`;
     svg.innerHTML = h;
