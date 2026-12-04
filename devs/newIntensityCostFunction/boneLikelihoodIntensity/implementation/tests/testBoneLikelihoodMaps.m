@@ -118,7 +118,147 @@ verifyLessThanOrEqual(testCase, max(maps.reflectionScore(:)), 1);
 end
 
 
+%% NOTHING-BELOW SCORE S AND BONE LIKELIHOOD B
+
+function testOneFullEchoBelowGivesZeroAndBackgroundGivesOne(testCase)
+%TESTONEFULLECHOBELOWGIVESZEROANDBACKGROUNDGIVESONE The tissue level must be one full echo.
+% Test 11 of the plan. With rows of 1/16 mm, h = 0.5 mm (8 rows),
+% g = 3 mm (48 rows) and L = 6 mm (96 rows), every length is a whole
+% number of rows, so the window mean is exact. A window holding one echo
+% of thickness h at level p must give mu = t and so S = 0; a window of
+% pure background must give S = 1.
+
+settings = defaultBoneLikelihoodSettings();
+settings.boneEchoThicknessMm = 0.5;
+
+% Column 1 has one full echo (8 rows at 255) inside the window of the
+% pixel in row 50, whose window holds rows 99 to 194. Column 2 has only
+% background there. Columns 11-30 hold a large bright block that sets
+% p = 255 (3% of the pixels) without touching columns 1 and 2.
+image = 16 * ones(40, 320);
+image(1, 140:147)    = 255;
+image(11:30, 250:270) = 255;
+plane = makeTestPlane(image, 1 / 16);
+
+maps = computeBoneLikelihoodMaps(plane, settings);
+
+expectedTissueLevel = 16 + (255 - 16) * 0.5 / 6;
+verifyEqual(testCase, maps.tissueLevel, expectedTissueLevel, 'AbsTol', 1e-12);
+verifyEqual(testCase, maps.nothingBelowScore(1, 50), 0, 'AbsTol', 1e-12);
+verifyEqual(testCase, maps.nothingBelowScore(2, 50), 1, 'AbsTol', 1e-12);
+end
+
+
+function testGapSkipsTrailingEchoes(testCase)
+%TESTGAPSKIPSTRAILINGECHOES A large enough gap must keep the bone's S near 1.
+% Test 3 of the plan. A 1 mm bone band at 5 mm depth is followed by a
+% full trailing echo 2 mm below it. With g = 1 mm the trailing echo lies in
+% the window and S of the bone drops to about 0; with g = 3 mm the window
+% starts below it and S of the bone is back at 1.
+
+% Rows of 1/16 mm. The bone band is rows 81-96 (5-6 mm deep), the
+% trailing echo rows 113-120 (7-7.5 mm). Columns 11-30 set p = 255.
+image = 16 * ones(40, 320);
+image(1, 81:96)       = 255;
+image(1, 113:120)     = 255;
+image(11:30, 250:270) = 255;
+plane = makeTestPlane(image, 1 / 16);
+
+settings = defaultBoneLikelihoodSettings();
+settings.belowGapMm = 1;
+mapsSmallGap = computeBoneLikelihoodMaps(plane, settings);
+settings.belowGapMm = 3;
+mapsLargeGap = computeBoneLikelihoodMaps(plane, settings);
+
+boneRow = 88;   % middle of the bone band
+verifyLessThan(testCase, mapsSmallGap.nothingBelowScore(1, boneRow), 0.1);
+verifyEqual(testCase, mapsLargeGap.nothingBelowScore(1, boneRow), 1, 'AbsTol', 1e-12);
+end
+
+
+function testWindowCutByImageBottom(testCase)
+%TESTWINDOWCUTBYIMAGEBOTTOM A cut window must use the rows inside the image, or give S = 1.
+% Test 4 of the plan, with rows of 1/16 mm, h = 0.5 mm, g = 3 mm and
+% L = 6 mm in an image 20 mm (320 rows) deep:
+%   - the pixel in row 192 (12 mm) has its window cut from 96 to 80 rows
+%     (rows 241-320, 5 mm, longer than L_min = 3 mm). A 4-row echo in it
+%     gives mu - b = (p - b) * 4/80 and S = 1 - (4/80) / (0.5/6) = 0.4. A
+%     window divided by its full length (96 rows) would give 0.5 instead;
+%   - the pixel in row 256 (16 mm) has only 1 mm of window left, so it
+%     gets S = 1 even with a full echo in that last millimetre.
+
+settings = defaultBoneLikelihoodSettings();
+settings.boneEchoThicknessMm = 0.5;
+
+image = 16 * ones(40, 320);
+image(1, 250:253)     = 255;   % 4-row echo in the cut window of row 192
+image(2, 310:317)     = 255;   % full echo in the last millimetre below row 256
+image(11:30, 100:120) = 255;   % sets p = 255
+plane = makeTestPlane(image, 1 / 16);
+
+maps = computeBoneLikelihoodMaps(plane, settings);
+
+verifyEqual(testCase, maps.nothingBelowScore(1, 192), 0.4, 'AbsTol', 1e-12);
+verifyEqual(testCase, maps.nothingBelowScore(2, 256), 1);
+end
+
+
+function testBoneScoresHigherThanLayerAboveIt(testCase)
+%TESTBONESCORESHIGHERTHANLAYERABOVEIT B must prefer the bone over a bright layer above it.
+% Test 2 of the plan. A bright layer line 5 mm above the bone is as bright
+% as the bone, so R alone cannot tell them apart. The bone echo lies in
+% the window of the layer, so the layer gets S of about 0; the bone has
+% background below it and keeps S = 1. B must therefore be clearly higher
+% on the bone.
+
+% Rows of 1/16 mm: a 0.5 mm layer at 5 mm depth (rows 81-88) and a 1 mm
+% bone band at 10 mm depth (rows 161-176), both at 255. Columns 11-30 set
+% p = 255.
+image = 16 * ones(40, 400);
+image(1, 81:88)       = 255;
+image(1, 161:176)     = 255;
+image(11:30, 300:320) = 255;
+plane = makeTestPlane(image, 1 / 16);
+
+maps = computeBoneLikelihoodMaps(plane, defaultBoneLikelihoodSettings());
+
+layerPeak = max(maps.boneLikelihood(1, 75:95));
+bonePeak  = max(maps.boneLikelihood(1, 155:180));
+verifyGreaterThan(testCase, bonePeak, 0.95);
+verifyLessThan(testCase, layerPeak, 0.05);
+end
+
+
+function testAllMapsHaveImageSizeAndUnitRange(testCase)
+%TESTALLMAPSHAVEIMAGESIZEANDUNITRANGE R, S and B must match the image and lie in [0, 1].
+% Test 5 of the plan, on a noisy image with values outside 0-255, and B
+% must be exactly R .* S.
+
+plane       = makeReflectionTestPlane();
+plane.image = plane.image + 40 * randn(size(plane.image));
+maps        = computeBoneLikelihoodMaps(plane, defaultBoneLikelihoodSettings());
+
+for mapName = ["reflectionScore", "nothingBelowScore", "boneLikelihood"]
+    verifyEqual(testCase, size(maps.(mapName)), size(plane.image), mapName);
+    verifyGreaterThanOrEqual(testCase, min(maps.(mapName)(:)), 0, mapName);
+    verifyLessThanOrEqual(testCase, max(maps.(mapName)(:)), 1, mapName);
+end
+verifyEqual(testCase, maps.boneLikelihood, maps.reflectionScore .* maps.nothingBelowScore);
+end
+
+
 %%
+
+function plane = makeTestPlane(image, pixelHeightMm)
+%MAKETESTPLANE Wrap a synthetic [column, row] image into a minimal plane struct.
+% image is the synthetic image and pixelHeightMm its row height. The width
+% (0.1 mm per column) does not matter for R and S, which look along depth
+% only.
+
+[nCols, nRows] = size(image);
+plane = struct('W', 0.1 * nCols, 'H', pixelHeightMm * nRows, 'nCols', nCols, 'nRows', nRows, 'image', image);
+end
+
 
 function plane = makeReflectionTestPlane()
 %MAKEREFLECTIONTESTPLANE Synthetic image with a thick band, a thin line and an h-thick band.

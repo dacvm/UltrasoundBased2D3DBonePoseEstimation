@@ -20,7 +20,22 @@ function settings = defaultBoneLikelihoodSettings()
 %     echoPeakPercentile  - Percentile of an image's brightness taken as
 %                           its echo peak level p. The background level b
 %                           is the median. Fixed parameter.
+%     belowGapMm          - g: gap between a pixel and the start of the
+%                           window below it, in mm. Just larger than the
+%                           bone band plus its trailing echoes; 3 mm on m05.
+%                           Hyperparameter (starting value).
+%     belowWindowMm       - L: length of the window below the gap, in mm.
+%                           Hyperparameter (starting value 6 mm, rounded).
+%     belowWindowMinMm    - L_min: a window cut by the image bottom to less
+%                           than this length (mm) is too short to judge, and
+%                           the pixel gets S = 1. Fixed parameter.
 
+% Reflection score R.
 settings.boneEchoThicknessMm = 0.4;
 settings.echoPeakPercentile  = 99.9;
+
+% Nothing-below score S.
+settings.belowGapMm       = 3;
+settings.belowWindowMm    = 6;
+settings.belowWindowMinMm = 3;
 end
