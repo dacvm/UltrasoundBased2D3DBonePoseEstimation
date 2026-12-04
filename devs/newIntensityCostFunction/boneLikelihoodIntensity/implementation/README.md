@@ -1,0 +1,69 @@
+# intensityBoneLikelihood: development implementation
+
+Dev version of the cost model designed in [`../notes.md`](../notes.md). It's built in stages, each with
+a demo that shows what the stage adds. Everything stays in this folder, including the helper
+functions. Nothing in `functions/`, `examples/` or `config/` changes. The code moves there in a
+later phase, once the dev version is accepted (see [Move phase](#move-phase)).
+
+## How to run
+
+1. Run `makeIntensityBoneLikelihoodDevSetup.m` once. It prepares the m05 tibia exactly as an
+   optimization run does, with no segmentation input, and saves
+   `output/devs/intensityBoneLikelihood/devSetup_T.mat`. This file is git-ignored.
+2. Run the demos in stage order. Each one resolves its paths from its own location, so it runs from
+   any folder.
+3. Run the tests from the project root:
+   ```
+   matlab -batch "assertSuccess(runtests('devs/newIntensityCostFunction/boneLikelihoodIntensity/implementation/tests'))"
+   ```
+   The tests use synthetic data only.
+
+The slice demos score every pose with `parfor`. They run fastest with the Parallel Computing
+Toolbox, which starts a pool on first use.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `./` | This README, the setup maker and the `demo*` scripts |
+| `functions/` | Dev functions: the map function, the cost and its validator, and the helpers |
+| `tests/` | Function-based tests on synthetic data |
+
+## Stages
+
+Each stage ends with a dev function, a synthetic test, a demo and a row here. The demos call the dev
+functions and never copy their code. Setting $\sigma_r = 0$ or $n = 0$ gives exactly the previous
+stage's result.
+
+| Stage | Adds | Dev code | Demo | What the demo shows | Status |
+|---|---|---|---|---|---|
+| 0 Foundations | Setup and shared tools | `makeIntensityBoneLikelihoodDevSetup.m`, `sampleProbeFacingSegments.m`, `recentreDataOnPose.m`, `computeCostSlices.m`, `plotCostSlices.m` | `demo0_predictedBoneLine.m` | The cut, the probe-facing line, its sample points and their tilt, on one image at the marker pose | Done |
+| | | | `demo0_currentIntensityLine.m` | Baseline `intensityLine` on m05: the blurred bone peak reaches only 0.28 / 0.17 / 0.09 of 255 at σ = 1.5 / 3 / 5 mm. The valleys are shallow and partly off centre. At σ = 3 and 5 mm the start pose scores *better* than the marker pose | Done |
+| 1 Reflection score $R$ | $b$, $p$, depth Gaussian with $h = 0.4$ mm, rescale | `blurImageWithGaussian.m`, `computeBoneLikelihoodMaps.m` returning $R$ | `demo1_reflectionScore.m` | One column, then one image, then all images | – |
+| 2 Nothing-below score $S$ | $S$ with $g = 3$, $L = 6$, $L_{\min} = 3$ mm and the $t$ rule; $B = R \cdot S$ | Map function extended | `demo2_nothingBelowScore.m` | Layer lines fade while bone stays bright; trailing echoes at $g$ = 1 against 3 mm | – |
+| 3 Reach and the cost | $\hat B$ with $\sigma_r$ (0 = off); the cost called directly | Map function extended; `cost_intensityBoneLikelihood.m`, `validate_cost_intensityBoneLikelihood.m` | `demo3_reach.m`, `demo3_costFunctionCall.m` | Slices ±10 mm / ±10° around the marker pose for $\sigma_r \in \{0, 1.5, 3, 5\}$ mm, against the start pose 10 mm away; the cost called as the optimizer calls it, next to `intensityLine` | – |
+| 4 Incidence weighting | $w = c^n$, weighted mean per plane | Cost extended | `demo4_incidenceWeighting.m` | The weights along the line; slices for $n = 0, 14, 24$ | – |
+
+Stage 5, optimizer runs from the coarse start (`cmaes_parfor` called directly with the dev cost), is
+optional and not started.
+
+## Data used
+
+- **m05 tibia:** 15 images (`tibia_lateral`, `tibia_medial` and `tibia_shaft`, 5 each), from the
+  `data/processed` inputs of `config/optconfig_oneSweep_intensityLine.json`.
+- **Coarse start pose:** 10.0 mm and 9.5° from the marker pose.
+- **Femur:** not prepared, because it has no coarse registration yet.
+
+## Move phase
+
+Once the dev version is accepted:
+
+1. Move the functions into `functions/bonePoseOptimization/`: the map function and the blur go to
+   `inputPreparation/` (the blur replaces the local `blurWithGaussian`), and the cost and validator
+   go to `costModels/`.
+2. Register the model in `getBonePoseCostDefinition.m`.
+3. Build the maps in `prepareBonePoseOptimizationInputs.m`.
+4. Add the two config templates.
+5. Move the demos to `examples/intensityBoneLikelihood/`.
+6. Let `example_costFunctionInAction.m` use `computeCostSlices`.
+7. Run the framework sweeps.
