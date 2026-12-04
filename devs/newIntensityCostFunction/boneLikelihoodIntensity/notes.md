@@ -9,7 +9,9 @@ score `R` now uses a Gaussian along depth with a fixed, measured echo thickness.
 (see Design history). Reach (O2) is decided: blur the map and rescale it per image. The tissue
 level (O1) is decided: it follows from $b$, $p$, $h$ and $L$, so it adds no setting. O3a is
 decided: keep the 30° facing cut and use a steep incidence weight. O3b is decided: keep the
-weighted mean per plane (divide by the sum of the weights), every plane counting equally.
+weighted mean per plane (divide by the sum of the weights), every plane counting equally. O3c is
+decided: keep the shape $w = c^n$ and sweep $n \in \{0, 14, 24\}$, default 14. With that, all of O3
+is decided.
 
 ## Idea in one paragraph
 
@@ -305,6 +307,51 @@ gets the same say as a plane with a 40 mm line. That was already so in `cost_int
 planes count equally on purpose. If it matters, a minimum line length per plane could be added
 later.
 
+## Steepness of the incidence weight (answer to O3c)
+
+**Question.** Which values of $n$ to sweep, and is a power of $c$ the right shape? The measured fade
+(section Brightness against incidence) is a cliff, while $c^n$ is a slope that already falls at 0°.
+
+**Check** (`compareIncidenceWeightShapes.m` in this folder, 2026-12-04): cost slices on m05 around
+the marker-based pose, both bones, all 6 optimizer axes over ±4 mm / ±4° (12 slices). The map is a
+stand-in for $\hat B$: $R$ with an assumed $h = 1$ mm, then reach with $\sigma_r = 1.5$ mm and the
+rescale; no $S$. Sampling as in the planned cost (0.1 mm, real 30° cut, weighted mean per plane).
+Per shape: the dip (mean cost at the slice ends minus the lowest cost), where the lowest cost lies,
+and the effective share of points that still count, $(\sum w)^2 / (M \sum w^2)$, per plane at the
+marker pose.
+
+| Shape | Dip relative to $n = 0$ | Effective points, median / worst plane |
+|---|---|---|
+| $n = 0$ | 1.00 | 100% / 100% |
+| $n = 6$ | 1.09 | 98% / 93% |
+| $n = 14$ | 1.18 | 93% / 75% |
+| $n = 24$ | 1.27 | 87% / 57% |
+| $n = 40$ | 1.37 | 74% / 43% |
+| $n = 60$ | 1.46 | 60% / 33% |
+| Smooth step, half at 18°, width 2° | 1.28 | 85% / 52% |
+
+**Results.**
+
+- The weight deepens the cost valley but does not move it: in every slice the lowest cost sits at
+  the same offset for all shapes.
+- There is no natural stopping point: the dip keeps growing up to $n = 60$. The price is fewer
+  points that really count; beyond about $n = 24$ the worst plane leans on less than half of its
+  line, which makes the term more sensitive to a few bright or dark pixels. The dip cannot show
+  that cost; a sweep across seeds can.
+- $n = 6$ adds only 9% over no weighting, so it is too close to "off" to be worth a sweep value.
+- The smooth step behaves like $n = 24$ (1.28 against 1.27) but needs two settings, so it gives no
+  reason to leave $c^n$. The down-weighting of the still-bright 10–15° points by $c^n$ does not show
+  up as a problem here.
+
+**Decision.** Keep $w = c^n$. Sweep $n \in \{0, 14, 24\}$: 0 is the "off" reference, 14 matches
+the measured fade and keeps at least 75% of the points in every plane, 24 is the steep end before
+planes start to rely on a few points (and equals the smooth step, so a win for 24 needs no step
+trial). Default for demos and single runs: $n = 14$.
+
+**Caveats.** The map is a stand-in (no $S$, $h$ assumed), the marker pose is about 1 mm off the echo,
+one session only. A deeper dip means the term changes more during a run, which helps the balance
+with P-IMLOP; it is not proof of better accuracy.
+
 ## Settings
 
 | Setting | Proposed config name | Set per | Rule or default | Status |
@@ -316,7 +363,7 @@ later.
 | $g$ | `belowGapMm` | dataset | just larger than bone band + trailing echoes ($\tau$); 0.8–4 mm | to measure |
 | $L$ | `belowWindowMm` | dataset | 6.4 mm; must stop above the reverberation line (about one bone depth further down) | proposed |
 | $L_{\min}$ | `belowWindowMinMm` | dataset | 3 mm | proposed |
-| $n$ | `incidenceWeightExponent` | dataset | 0 = off (plain mean); candidates 0, 6, 14 from the m05 measurement (see Brightness against incidence) | proposed (measured) |
+| $n$ | `incidenceWeightExponent` | dataset | 0 = off (plain mean); sweep 0, 14, 24; default 14 (see Steepness of the incidence weight) | decided (hyperparameter) |
 | $\sigma_r$ | `reachSigmaMm` | dataset | width of the reach blur; 0 = off (sharp $B$) | proposed (hyperparameter) |
 
 Config names are proposals; follow the existing `fixedParameters` / `hyperparameters` split in
@@ -358,11 +405,15 @@ comparison). `boneEchoThicknessMm` goes under `fixedParameters`, not `hyperparam
   band little weight (about 0.13 at 30° for $n = 14$), and loosening the cut would add little. The
   tolerance is also one shared setting in the `intersection` block of every config template, so
   changing it would change `intensityLine` and the other models too. Only $n$ is swept; the
-  tolerance is not. The value of $n$ stays open (O3c).
+  tolerance is not. The values of $n$ are decided under O3c.
 - Planes with only grazing points (O3b, 2026-12-04): keep the weighted mean per plane, dividing by
   $\sum_m w_{im}$, with every plane counting equally (section Planes with only grazing points). On
   m05 only 1 of 25 planes is grazing-only, while dividing by the number of points would tie the
   evidence to geometry and let a steep weight pull the pose toward "facing the probe".
+- Steepness of the incidence weight (O3c, 2026-12-04): keep the shape $w = c^n$ and sweep
+  $n \in \{0, 14, 24\}$, default 14 (section Steepness of the incidence weight). On m05 cost slices
+  a steeper weight deepens the valley without moving it, at the price of fewer points that count;
+  a smooth step gives the same as $n = 24$ with two settings instead of one.
 - Only linear probes for now: the beam runs along $+v$, so $\mathbf{e}_y$ is the beam direction
   everywhere. This assumption is shared with $S$ and with the existing facing filter.
 
@@ -372,13 +423,8 @@ image ($t$ then follows from them).
 
 ## Open choices
 
-- **O3 Uneven bone brightness** (dim stretches between saturated spots). Proposed answer: incidence
-  weighting (section above). Still open within it:
-  - **O3a** and **O3b** are decided (see Decided).
-  - **O3c Value of $n$.** Measured on m05: the echo half-fades at about 17° (femur) and 19°
-    (tibia), which gives $n \approx 16$ and $n \approx 12$. Proposed sweep candidates
-    $n \in \{0, 6, 14\}$ instead of $\{0, 2, 4\}$. Still open: the exact values, and whether a
-    power of $c$ is the right shape (the measured fade is a cliff, see below).
+- **O3 Uneven bone brightness** is decided in full (incidence weighting; O3a, O3b and O3c under
+  Decided). The final value of $n$ comes from the sweep.
 - **O4 Cost model name and how it combines with P-IMLOP** (stand-alone model, and/or a combined
   model like `intensityPIMLOP`).
 - **O5 Measuring the echo thickness $h$.** Proposed procedure: pick several images per probe
@@ -446,6 +492,9 @@ bone stays bright and the layer lines fade.
 - m05 planes at the marker pose: 1 of 25 has no point under 15° (7 points); plane evidence follows
   the mean weight with rank correlation 0.48 for the weighted mean and 0.82 when dividing by the
   number of points (see Planes with only grazing points).
+- m05 cost slices with a stand-in map: the incidence weight deepens the valley by 18% at $n = 14$
+  and 27% at $n = 24$ without moving it; effective points in the worst plane 75% and 57% (see
+  Steepness of the incidence weight).
 - Bone echo thickness along depth: under 1 mm in the tibia depth profiles (Figure 5 of the HTML);
   visibly thicker than the layer lines in the phantom femur image. Not yet measured with the O5
   procedure.
@@ -513,3 +562,8 @@ Short record of how the design got here, so later readers see the reasoning, not
   planes are rare (1 of 25, 7 points), and dividing by the number of points ties the evidence to
   geometry (rank correlation 0.82 with the mean weight), which a steep weight would turn into a pull
   toward "facing the probe".
+- **2026-12-04.** O3c decided: keep $w = c^n$, sweep $n \in \{0, 14, 24\}$, default 14. The earlier
+  proposal $\{0, 6, 14\}$ was changed by the m05 cost-slice check (`compareIncidenceWeightShapes.m`):
+  $n = 6$ is barely different from off (+9% dip), steeper keeps deepening the valley without moving
+  it, and the useful limit is set by how many points still count, not by the fit to the fade curve.
+  A smooth step in angle was tried and behaved like $n = 24$, so the one-setting power stays.

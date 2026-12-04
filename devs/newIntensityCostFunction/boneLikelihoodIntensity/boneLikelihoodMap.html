@@ -113,7 +113,7 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
 
 <h1>Bone-likelihood intensity cost: method proposal</h1>
 <div class="meta">
-  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided, echo fade with incidence measured, O3a and O3b decided) · branch <code>feature/newIntensityCostFunction</code><br>
+  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided, echo fade with incidence measured, O3a, O3b and O3c decided) · branch <code>feature/newIntensityCostFunction</code><br>
   Status: method described, not implemented and not yet tested on our data.<br>
   Implementation reference: <a href="notes.md"><code>notes.md</code></a> in this folder (keep both in sync).
 </div>
@@ -946,12 +946,12 @@ tilt as \(c^m\). Shift the predicted line with the pose error and compare the pl
   </div>
   <div class="controls">
     <label for="incM">Echo fades with tilt, \(m\)</label>
-    <input type="range" id="incM" min="0" max="20" step="0.5" value="4" aria-label="Echo fade exponent m">
+    <input type="range" id="incM" min="0" max="30" step="0.5" value="4" aria-label="Echo fade exponent m">
     <span id="incMOut" style="min-width:64px"></span>
   </div>
   <div class="controls">
     <label for="incN">Weight exponent \(n\)</label>
-    <input type="range" id="incN" min="0" max="20" step="0.5" value="4" aria-label="Weight exponent n">
+    <input type="range" id="incN" min="0" max="30" step="0.5" value="4" aria-label="Weight exponent n">
     <span id="incNOut" style="min-width:64px"></span>
   </div>
 </div>
@@ -959,7 +959,7 @@ tilt as \(c^m\). Shift the predicted line with the pose error and compare the pl
 Things to try: with \(n = 0\) the two costs are equal. With \(n \approx 4\) the weighted cost at the correct pose is lower and its dip is
 deeper. With \(m = 0\) (the echo does not fade with tilt) the weighting gains almost nothing: it only helps when the dimness really comes
 from the angle. The demo also ignores the 30° facing filter, so that the effect of the weight alone is visible. Our m05 images fade
-much faster than \(m = 4\) (section 6.5): try \(m \approx 14\) with \(n = 0\), 4 and 14.
+much faster than \(m = 4\) (section 6.5): try \(m \approx 14\) with \(n = 0\), 14 and 24, the three sweep values (section 6.7).
 </p>
 
 <h3 id="incidenceMeasured">6.5 How fast our echo fades: measured on m05</h3>
@@ -1007,7 +1007,7 @@ The echo half-fades at \(\theta_{1/2} \approx 17°\) (femur) and \(19°\) (tibia
   With \(n = 14\) the weight at 30° is already about 0.13, so loosening the cut would add little. The tolerance
   <code>normalFacingToleranceDeg</code> is also one shared setting in every config template, so changing it would also change
   <code>intensityLine</code> and the other models. Only \(n\) is swept, not the tolerance.<br>
-  <strong>Still open (O3c):</strong> the values of \(n\); proposed \(n \in \{0, 6, 14\}\) instead of \(\{0, 2, 4\}\).
+  The values of \(n\) (O3c) are decided in section 6.7.
 </div>
 <div class="callout warn">
   <div class="callout-title">Caveats</div>
@@ -1048,6 +1048,45 @@ stand-in for \(\hat B\) the brightest pixel within ±3 mm along the column, resc
   about 1 mm off the echo, one session only, and the bias of option 3 is reasoned from these numbers, not yet shown on a cost slice.
   A separate, older issue: a plane with a very short visible line gets the same say as one with a 40 mm line, as in
   <code>cost_intensityLine</code>. A minimum line length per plane could be added later if it matters.
+</div>
+
+<h3 id="weightSteepness">6.7 How steep the weight should be</h3>
+<p>
+Section 6.5 gives \(n \approx 12\) – 16 from the fade curve, but it also shows that the fade is a cliff, while \(c^n\) is a slope that
+already falls at 0°. Two questions follow: which values of \(n\) to sweep, and whether another shape would be better. Both were checked
+on the cost itself (<code>compareIncidenceWeightShapes.m</code>): cost slices on m05 around the marker-based pose, both bones, all six
+optimizer axes over ±4 mm / ±4° (12 slices). The map is a stand-in for \(\hat B\): \(R\) with an assumed \(h = 1\) mm, then reach with
+\(\sigma_r = 1.5\) mm and the rescale, without \(S\). For each shape the table gives the dip (mean cost at the slice ends minus the lowest
+cost) and the effective share of points that still count in a plane,
+</p>
+\[
+  \frac{\left(\sum_m w_{im}\right)^2}{M_i \sum_m w_{im}^2}.
+\]
+<div class="table-wrap"><table>
+  <tr><th>Shape</th><th>Dip relative to \(n = 0\)</th><th>Effective points, median / worst plane</th></tr>
+  <tr><td>\(n = 0\)</td><td>1.00</td><td>100% / 100%</td></tr>
+  <tr><td>\(n = 6\)</td><td>1.09</td><td>98% / 93%</td></tr>
+  <tr><td>\(n = 14\)</td><td>1.18</td><td>93% / 75%</td></tr>
+  <tr><td>\(n = 24\)</td><td>1.27</td><td>87% / 57%</td></tr>
+  <tr><td>\(n = 40\)</td><td>1.37</td><td>74% / 43%</td></tr>
+  <tr><td>\(n = 60\)</td><td>1.46</td><td>60% / 33%</td></tr>
+  <tr><td>Smooth step in angle, half at 18°, width 2°</td><td>1.28</td><td>85% / 52%</td></tr>
+</table></div>
+<ul>
+  <li><strong>The weight deepens the valley but does not move it.</strong> In every slice the lowest cost sits at the same offset for all
+    shapes.</li>
+  <li><strong>There is no natural stopping point.</strong> The dip keeps growing up to \(n = 60\). The price is fewer points that really
+    count: beyond about \(n = 24\) the worst plane leans on less than half of its line. The dip cannot show what that costs (more
+    sensitivity to a few bright or dark pixels); a sweep across seeds can.</li>
+  <li><strong>\(n = 6\) is close to off</strong> (+9%), so it is not worth a sweep value.</li>
+  <li><strong>The smooth step gives nothing extra.</strong> It behaves like \(n = 24\) but needs two settings instead of one.</li>
+</ul>
+<div class="callout">
+  <div class="callout-title">Decided (O3c, 2026-12-04): keep \(w = c^n\), sweep \(n \in \{0, 14, 24\}\), default 14</div>
+  0 is the "off" reference; 14 matches the measured fade and keeps at least 75% of the points in every plane; 24 is the steep end before
+  planes start to rely on a few points, and it equals the smooth step, so a win for 24 needs no step trial. Caveats: the map is a
+  stand-in (no \(S\), \(h\) assumed), the marker pose is about 1 mm off the echo, one session only. A deeper dip means the term changes
+  more during a run, which helps the balance with P-IMLOP; it is not proof of better accuracy.
 </div>
 
 <!-- ============================================================ -->
@@ -1110,7 +1149,7 @@ open (O4).
   <tr><td>Window length \(L\)</td><td>dataset</td><td>Long enough to average out speckle; short enough to stop above the reverberation line, which appears about one bone depth further down (≈ 20 mm in the tibia images).</td><td>6.4 mm</td></tr>
   <tr><td>Minimum window \(L_{\min}\)</td><td>dataset</td><td>A few speckle sizes.</td><td>3 mm</td></tr>
   <tr><td>Reach width \(\sigma_r\)</td><td>dataset</td><td>Width of the blur before the rescale (section 5.4). 0 turns reach off. A hyperparameter, chosen by sweep.</td><td>–</td></tr>
-  <tr><td>Incidence weight exponent \(n\)</td><td>dataset</td><td>0 turns the weighting off. Candidates 0, 6, 14 from the m05 measurement (section 6.5, O3c).</td><td>4</td></tr>
+  <tr><td>Incidence weight exponent \(n\)</td><td>dataset</td><td>0 turns the weighting off. Sweep 0, 14, 24; default 14 (section 6.7, O3c).</td><td>4</td></tr>
 </table></div>
 <p>
 \(b\) and \(p\) are measured automatically from each image and \(t\) follows from them, so nothing is tuned by hand per image.
@@ -1149,7 +1188,7 @@ With \(h\) measured, check the tissue-level fraction \(h/L\) (section 5.2) and t
 Along the predicted lines at the start pose, plot the image brightness against \(c\). If the brightness clearly falls with \(c\), the
 weighting has something to correct, and the slope suggests \(n\) (O3c). If it does not, the dim stretches have another cause and
 \(n = 0\) is the honest choice. Done on m05 at the marker-based pose (section 6.5): the brightness clearly falls, with half-fade at
-about 17 – 19°.
+about 17 – 19°. The sweep values of \(n\) were then chosen from cost slices (section 6.7).
 </p>
 
 <h3>8.4 Shape of the cost around the start pose</h3>
@@ -1189,7 +1228,6 @@ the same bone.
 <h3>9.2 Open points</h3>
 <div class="table-wrap"><table>
   <tr><th>ID</th><th>Question</th><th>Options</th><th>Next step</th></tr>
-  <tr><td>O3c</td><td>Value of \(n\)</td><td>Measured half-fade gives \(n \approx 12\) – 16; candidates 0, 6, 14</td><td>Choose the sweep values; check whether a power of \(c\) fits the cliff-shaped fade (6.5)</td></tr>
   <tr><td>O4</td><td>Model name and combination with P-IMLOP</td><td>Stand-alone model, combined model like <code>intensityPIMLOP</code>, or both</td><td>Decide after 8.2 – 8.4</td></tr>
   <tr><td>O5</td><td>Measuring the echo thickness \(h\)</td><td>Procedure of section 5.1, only where \(c \approx 1\)</td><td>Measure on our images (8.2)</td></tr>
 </table></div>
@@ -1257,6 +1295,10 @@ How the design got here, so later readers see the reasoning, not only the result
     \(n\) is swept. O3c (the values of \(n\)) stays open.</li>
   <li><strong>2026-12-04.</strong> O3b decided: keep the weighted mean per plane (section 6.6). Dividing by the number of points was
     first suggested; the m05 check showed grazing-only planes are rare (1 of 25) and that this option would tie the evidence to geometry.</li>
+  <li><strong>2026-12-04.</strong> O3c decided: keep \(w = c^n\), sweep \(n \in \{0, 14, 24\}\), default 14 (section 6.7). Cost slices on
+    m05 changed the earlier proposal \(\{0, 6, 14\}\): \(n = 6\) is close to off, and the useful limit is set by how many points still
+    count, not by the fit to the fade curve. A smooth step behaved like \(n = 24\). The demo of section 6.4 now allows \(m\) and \(n\) up
+    to 30.</li>
 </ul>
 
 </main>
