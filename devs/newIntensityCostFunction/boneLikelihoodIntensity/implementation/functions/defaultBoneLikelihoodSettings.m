@@ -29,6 +29,14 @@ function settings = defaultBoneLikelihoodSettings()
 %     belowWindowMinMm    - L_min: a window cut by the image bottom to less
 %                           than this length (mm) is too short to judge, and
 %                           the pixel gets S = 1. Fixed parameter.
+%     reachSigmaMm        - sigma_r: width of the 2D Gaussian blur that gives
+%                           the sharp map B its reach (mm); 0 = no reach
+%                           step. Hyperparameter, swept over 1.5, 3, 5 mm;
+%                           starting value 1.5 mm, which gave the deepest
+%                           valleys on m05 (demo3_reach).
+%     sampleSpacingMm     - Distance between sample points along the
+%                           predicted bone line (mm), as in intensityLine.
+%                           Fixed parameter.
 
 % Reflection score R.
 settings.boneEchoThicknessMm = 0.4;
@@ -38,4 +46,8 @@ settings.echoPeakPercentile  = 99.9;
 settings.belowGapMm       = 3;
 settings.belowWindowMm    = 6;
 settings.belowWindowMinMm = 3;
+
+% Reach step and reading along the predicted bone line.
+settings.reachSigmaMm    = 1.5;
+settings.sampleSpacingMm = 0.1;
 end

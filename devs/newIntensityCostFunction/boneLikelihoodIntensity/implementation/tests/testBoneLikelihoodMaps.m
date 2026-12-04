@@ -247,6 +247,45 @@ verifyEqual(testCase, maps.boneLikelihood, maps.reflectionScore .* maps.nothingB
 end
 
 
+%% REACH MAP B_HAT
+
+function testReachOffKeepsTheSharpMap(testCase)
+%TESTREACHOFFKEEPSTHESHARPMAP sigma_r = 0 must give B_hat = B, stored as single.
+% The "off" value is the baseline for comparisons, so it must change
+% nothing but the storage type.
+
+settings = defaultBoneLikelihoodSettings();
+settings.reachSigmaMm = 0;
+maps = computeBoneLikelihoodMaps(makeReflectionTestPlane(), settings);
+
+verifyClass(testCase, maps.reachMap, 'single');
+verifyEqual(testCase, maps.reachMap, single(maps.boneLikelihood));
+end
+
+
+function testReachMapPeaksAtOneAndReachesBesideTheBone(testCase)
+%TESTREACHMAPPEAKSATONEANDREACHESBESIDETHEBONE B_hat must reach out and keep a peak of 1.
+% A 1 mm bone band at 10-11 mm depth runs across the whole image. B is
+% about 0 at 8 mm depth, 2.5 mm from the band centre. After the reach blur
+% (sigma_r = 1.5 mm) and the rescale, the peak must be exactly 1 and the
+% pixel at 8 mm must read a clear part of it (about exp(-2.5^2 / (2 * 1.5^2)),
+% 0.25), so a predicted line 2 mm off the bone still points toward it.
+
+image = 16 * ones(40, 400);
+image(:, 161:176) = 255;                 % rows of 1/16 mm: 10-11 mm deep
+plane = makeTestPlane(image, 1 / 16);
+
+settings = defaultBoneLikelihoodSettings();
+settings.reachSigmaMm = 1.5;
+maps = computeBoneLikelihoodMaps(plane, settings);
+
+rowAt8Mm = 128;
+verifyEqual(testCase, max(maps.reachMap(:)), single(1));
+verifyLessThan(testCase, maps.boneLikelihood(20, rowAt8Mm), 0.01);
+verifyGreaterThan(testCase, maps.reachMap(20, rowAt8Mm), single(0.15));
+end
+
+
 %%
 
 function plane = makeTestPlane(image, pixelHeightMm)

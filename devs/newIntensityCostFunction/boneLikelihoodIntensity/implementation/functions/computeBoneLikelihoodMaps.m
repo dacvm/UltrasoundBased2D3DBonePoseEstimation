@@ -37,15 +37,26 @@ function maps = computeBoneLikelihoodMaps(imagePlanesRef, settings)
 %
 %   Bone likelihood B = R .* S, element by element.
 %
+%   Reach map B_hat: B is sharp, high only on the bone band. Read directly,
+%     a predicted line a few mm off the bone reads 0 at every nearby pose,
+%     and the optimizer gets no hint which way to move. B is therefore
+%     blurred with a 2D Gaussian of width sigma_r and divided by its own
+%     maximum, so the bone peak is back at 1:
+%         B_hat = (G_sigma_r * B) / max(G_sigma_r * B)
+%     sigma_r = 0 means no reach step: B_hat = B. B_hat is the only map the
+%     cost reads, so it is stored in single precision (the cost only
+%     interpolates it), which halves the memory of the prepared data.
+%
 % Inputs:
 %   imagePlanesRef - Ultrasound plane struct array. Only image (stored as
-%                    [column, row]), H (image height in mm) and nRows are
-%                    used, so no segmentation result can enter the map.
+%                    [column, row]), its size in mm (W, H) and in pixels
+%                    (nCols, nRows) are used, so no segmentation result can
+%                    enter the map.
 %   settings       - Struct with boneEchoThicknessMm (h), echoPeakPercentile
 %                    (percentile used for p), belowGapMm (g), belowWindowMm
-%                    (L) and belowWindowMinMm (L_min), lengths in mm; for
-%                    example from defaultBoneLikelihoodSettings or
-%                    config.cost.parameters.
+%                    (L), belowWindowMinMm (L_min) and reachSigmaMm
+%                    (sigma_r), lengths in mm; for example from
+%                    defaultBoneLikelihoodSettings or config.cost.parameters.
 %
 % Output:
 %   maps - 1-by-nPlanes struct array, element k for plane k, with fields
@@ -56,15 +67,18 @@ function maps = computeBoneLikelihoodMaps(imagePlanesRef, settings)
 %            reflectionScore   - R, double in [0, 1].
 %            nothingBelowScore - S, double in [0, 1].
 %            boneLikelihood    - B = R .* S, double in [0, 1].
+%            reachMap          - B_hat, single in [0, 1]: the map the cost
+%                                reads.
 %          All maps have the same [column, row] size as the image.
 
 nPlanes = numel(imagePlanesRef);
 maps    = repmat(struct('backgroundLevel', [], 'echoPeakLevel', [], 'tissueLevel', [], ...
-    'reflectionScore', [], 'nothingBelowScore', [], 'boneLikelihood', []), 1, nPlanes);
+    'reflectionScore', [], 'nothingBelowScore', [], 'boneLikelihood', [], 'reachMap', []), 1, nPlanes);
 
 for planeIndex = 1:nPlanes
     plane         = imagePlanesRef(planeIndex);
     image         = double(plane.image);
+    pixelWidthMm  = plane.W / plane.nCols;
     pixelHeightMm = plane.H / plane.nRows;
 
     % Two levels of this image set the scale of both scores. The median is
@@ -87,12 +101,17 @@ for planeIndex = 1:nPlanes
     nothingBelowScore = computeNothingBelowScore(image, pixelHeightMm, backgroundLevel, tissueLevel, settings);
     boneLikelihood    = reflectionScore .* nothingBelowScore;
 
+    % The sharp map gets its reach last, so the blur spreads the finished
+    % bone evidence instead of the raw brightness.
+    reachMap = computeReachMap(boneLikelihood, pixelWidthMm, pixelHeightMm, settings.reachSigmaMm);
+
     maps(planeIndex).backgroundLevel   = backgroundLevel;
     maps(planeIndex).echoPeakLevel     = echoPeakLevel;
     maps(planeIndex).tissueLevel       = tissueLevel;
     maps(planeIndex).reflectionScore   = reflectionScore;
     maps(planeIndex).nothingBelowScore = nothingBelowScore;
     maps(planeIndex).boneLikelihood    = boneLikelihood;
+    maps(planeIndex).reachMap          = reachMap;
 end
 end
 
@@ -158,4 +177,30 @@ for row = 1:nRows
     windowMean = mean(image(:, windowRows), 2);
     nothingBelowScore(:, row) = min(max(1 - (windowMean - backgroundLevel) / (tissueLevel - backgroundLevel), 0), 1);
 end
+end
+
+
+function reachMap = computeReachMap(boneLikelihood, pixelWidthMm, pixelHeightMm, reachSigmaMm)
+%COMPUTEREACHMAP B_hat: B blurred in 2D by sigma_r and rescaled to a peak of 1.
+% boneLikelihood is B of one image as double, pixelWidthMm and
+% pixelHeightMm its pixel size, and reachSigmaMm is sigma_r. reachMap has
+% the image size, single, in [0, 1].
+
+% sigma_r = 0 is the "off" value for comparisons: the sharp map is used as
+% it is, without rescaling.
+if reachSigmaMm == 0
+    reachMap = single(boneLikelihood);
+    return;
+end
+
+% The blur gives the pull from a distance: a line a few mm off the bone
+% still reads part of the bone evidence. sigma_r is in mm, so each image
+% axis gets its own width in pixels (the pixels are not square).
+blurredLikelihood = blurImageWithGaussian(boneLikelihood, reachSigmaMm / pixelWidthMm, reachSigmaMm / pixelHeightMm);
+
+% The blur also lowers the bone peak. Dividing by the image's own maximum
+% brings it back to 1, so the cost uses the full 0-1 range. The maximum is
+% a statistic of the whole image, like b and p, not a decision about any
+% pixel.
+reachMap = single(blurredLikelihood / max(blurredLikelihood(:)));
 end

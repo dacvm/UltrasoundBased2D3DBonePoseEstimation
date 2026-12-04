@@ -11,9 +11,8 @@ function slices = computeCostSlices(costFunction, translationRangeMm, rotationRa
 % variants the same way. That example stays untouched during development;
 % in the move phase it can call this function instead.
 %
-% Every slice point is one full cost evaluation, and the poses are
-% independent of each other, so they are scored with parfor. Without the
-% Parallel Computing Toolbox, parfor simply runs as a normal loop.
+% Every slice point is one full cost evaluation, so all poses are scored
+% together, in parallel, by evaluateCostAtPoses.
 %
 % Inputs:
 %   costFunction       - Handle that takes a 6-by-1 pose vector and returns
@@ -42,7 +41,7 @@ offsetsPerAxis = [repmat(linspace(-translationRangeMm, translationRangeMm, point
                   repmat(linspace(-rotationRangeDeg,   rotationRangeDeg,   pointsPerSlice), 3, 1)];
 
 % All 6 x pointsPerSlice poses are listed as columns of one matrix first,
-% so a single parfor loop can score them in any order. Each pose has one
+% so they can be scored in one parallel batch. Each pose has one
 % nonzero entry: its offset on its own axis, with turns converted to the
 % radians the optimizer uses.
 nPoses      = 6 * pointsPerSlice;
@@ -59,13 +58,8 @@ for axisIndex = 1:6
     end
 end
 
-% Scoring is the slow part. Each worker evaluates its own poses and writes
-% the result at the pose's own index, so the order of the workers does not
-% matter.
-costPerPose = zeros(1, nPoses);
-parfor poseIndex = 1:nPoses
-    costPerPose(poseIndex) = costFunction(poseVectors(:, poseIndex));
-end
+% Scoring is the slow part, so it runs in parallel.
+costPerPose = evaluateCostAtPoses(costFunction, poseVectors);
 
 % sub2ind above numbered the poses column by column through a
 % 6-by-pointsPerSlice grid, so reshaping puts every cost back on its axis
