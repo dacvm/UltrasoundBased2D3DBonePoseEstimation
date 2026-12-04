@@ -1145,7 +1145,9 @@ Nothing else in the optimizer changes: same pose vector, same sampling, same pla
   <tr><td>Map \(R\), \(S\), \(B\), \(\hat B\)</td><td>New function in <code>functions/bonePoseOptimization/inputPreparation/</code>, called from
     <code>prepareBonePoseOptimizationInputs.m</code> next to
     <a href="../../../functions/bonePoseOptimization/inputPreparation/smoothUltrasoundImages.m"><code>smoothUltrasoundImages.m</code></a>;
-    stored under <code>data.extra.intensityBoneLikelihood.maps</code></td><td>Once per image (per hyperparameter combination)</td></tr>
+    only \(\hat B\) is stored, as <code>data.extra.intensityBoneLikelihood.maps</code>: one <code>single</code> map per plane (about
+    1.6 MB per image). \(R\) and \(S\) are not stored; demos and checks recompute them with the same map function. Built only when the
+    config uses this model</td><td>Once per image (per hyperparameter combination)</td></tr>
   <tr><td>Depth Gaussian for \(\bar I\)</td><td>Reuse <code>blurWithGaussian</code> (now a local function inside <code>smoothUltrasoundImages.m</code>)</td><td>Once per image</td></tr>
   <tr><td>Sampling, incidence weight, cost</td><td>New evaluator <code>cost_intensityBoneLikelihood.m</code> in <code>functions/bonePoseOptimization/costModels/</code>, reusing the sampling of
     <code>cost_intensityLine.m</code>; \(c\) taken from <code>poseEvaluation</code>. No change to <code>functions/2D3Dintersection/</code></td><td>Every cost evaluation</td></tr>
@@ -1341,6 +1343,9 @@ How the design got here, so later readers see the reasoning, not only the result
     0.43 mm, rounded. The earlier guesses (1 mm, 2.4 mm) were 2 – 6 times too large. It also corrected the premise of O1: the bone
     echo is no thicker than other bright lines of the same brightness, it only saturates more. The O1 rule still works, so it stays;
     its guessed sanity range is dropped, and 3 mm is proposed as the starting gap. All open points are now decided.</li>
+  <li><strong>2026-12-04.</strong> Map storage: only \(\hat B\) is kept in the optimization data, as one <code>single</code> map per
+    plane. Storing \(R\), \(S\) and \(\hat B\) in double precision for inspection would take about 145 – 240 MB for 15 – 25 images;
+    demos recompute \(R\) and \(S\) instead (section 7.2).</li>
 </ul>
 
 </main>

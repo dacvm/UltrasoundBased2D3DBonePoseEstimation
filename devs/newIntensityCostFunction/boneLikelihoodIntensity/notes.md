@@ -503,9 +503,9 @@ image ($t$ then follows from them).
 
 | Piece | Location | Notes |
 |---|---|---|
-| Map computation | new function in `functions/bonePoseOptimization/inputPreparation/` (for example `computeBoneLikelihoodMaps.m`) | Takes `imagePlanesRef` and the settings only; returns one map per plane, `[column, row]` layout like the images |
+| Map computation | new function in `functions/bonePoseOptimization/inputPreparation/` (for example `computeBoneLikelihoodMaps.m`) | Takes `imagePlanesRef` and the settings only; returns $R$, $S$ and $\hat B$ for every plane, `[column, row]` layout like the images. Demos and checks call it directly to inspect $R$ and $S$ |
 | Depth Gaussian for $\bar I$ | reuse `blurWithGaussian` (now a local function inside `smoothUltrasoundImages.m`) | Either let `smoothUltrasoundImages` accept separate sigmas per axis, or move `blurWithGaussian` to its own file so both callers share it |
-| Call during preparation | `prepareBonePoseOptimizationInputs.m`, next to the `smoothUltrasoundImages` call | Store under `data.extra.intensityBoneLikelihood.maps`. Preparation runs once per hyperparameter combination, so the maps can depend on hyperparameters |
+| Call during preparation | `prepareBonePoseOptimizationInputs.m`, next to the `smoothUltrasoundImages` call | Store only $\hat B$, the map the cost reads, as `data.extra.intensityBoneLikelihood.maps`: one cell per plane, in `single` precision (the cost only interpolates it). $R$ and $S$ are not stored; demos and checks recompute them with the map function. That keeps the data at about 1.6 MB per image (24–40 MB for 15–25 images of 492×812 px) instead of about 9.6 MB per image for three maps in `double`. Build the maps only when the config uses this model, like `intensityLine.smoothedImages`. Preparation runs once per hyperparameter combination, so the maps can depend on hyperparameters |
 | Evaluator | `functions/bonePoseOptimization/costModels/cost_intensityBoneLikelihood.m` | Reuse the sampling from `cost_intensityLine.m`; return the same top-level `details` fields |
 | Incidence per sample point | inside the evaluator's sampling loop | `c = poseEvaluation(i).segmentFacingScore(poseEvaluation(i).probeFacingSegmentMask)`; repeat `c(k)` for every sample point placed on segment `k`. No change to `functions/2D3Dintersection/` |
 | Validator | `costModels/validate_cost_intensityBoneLikelihood.m` | Added together with the evaluator |
@@ -641,3 +641,8 @@ Short record of how the design got here, so later readers see the reasoning, not
   guessed 0.1–0.4 sanity range is dropped. $g = 3$ mm is proposed as the starting gap. The O3c check
   used a stand-in map with $h = 1$ mm ($\sigma_d = 0.4$ mm instead of 0.16 mm); its conclusions should
   barely change, because the 1.5 mm reach blur dominates both. The O3b check did not use $h$.
+- **2026-12-04.** Map storage decided: `data.extra.intensityBoneLikelihood.maps` holds only $\hat B$,
+  one `single` map per plane. A first version stored $R$, $S$ and $\hat B$ in `double` for
+  inspection, but that is about 145–240 MB for 15–25 images, copied wherever `data` goes (for
+  example to parallel workers). Demos and checks recompute $R$ and $S$ with the map function
+  instead; the stored data drops to about 24–40 MB.
