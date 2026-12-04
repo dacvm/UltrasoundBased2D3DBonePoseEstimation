@@ -95,26 +95,29 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
   <strong>Contents</strong>
   <ul>
     <li><a href="#summary">Summary</a></li>
-    <li><a href="#problem">1. Problem</a></li>
-    <li><a href="#requirements">2. Requirements and scope</a></li>
+    <li><a href="#problem">1. Why a new intensity term</a></li>
+    <li><a href="#requirements">2. Ground rules</a></li>
     <li><a href="#observations">3. What bone looks like in our images</a></li>
-    <li><a href="#overview">4. Method overview</a></li>
-    <li><a href="#map">5. Per-image map: what value is read</a></li>
-    <li><a href="#incidence">6. Per-pose weighting: how much each point counts</a></li>
-    <li><a href="#cost">7. Final cost and integration</a></li>
-    <li><a href="#validation">8. Validation plan</a></li>
-    <li><a href="#limits">9. Limitations and open points</a></li>
-    <li><a href="#refs">10. References</a></li>
-    <li><a href="#appendixA">Appendix A. Evidence from tibia images</a></li>
-    <li><a href="#appendixB">Appendix B. Design history</a></li>
+    <li><a href="#overview">4. The method at a glance</a></li>
+    <li><a href="#map">5. Part 1: the bone-likelihood map</a></li>
+    <li><a href="#incidence">6. Part 2: the incidence weight</a></li>
+    <li><a href="#cost">7. Putting it together</a></li>
+    <li><a href="#evidence">8. Evidence from our data</a></li>
+    <li><a href="#validation">9. Validation plan</a></li>
+    <li><a href="#limits">10. Limitations</a></li>
+    <li><a href="#refs">11. References</a></li>
+    <li><a href="#appendixA">Appendix A. September tibia profiles</a></li>
+    <li><a href="#appendixB">Appendix B. Decisions and design history</a></li>
   </ul>
 </nav>
 <main>
 
-<h1>Bone-likelihood intensity cost: method proposal</h1>
+<h1>Bone-likelihood intensity cost</h1>
 <div class="meta">
-  Method proposal, draft · 2026-11-12, updated 2026-11-13 (reflection score, incidence weighting, restructured as a proposal), 2026-11-30 (reach decided), 2026-12-04 (tissue level decided, echo fade with incidence measured, O3a, O3b and O3c decided, model name decided, echo thickness measured) · branch <code>feature/newIntensityCostFunction</code><br>
-  Status: method described, not implemented and not yet tested on our data.<br>
+  Method description · cost model <code>intensityBoneLikelihood</code> · last revised 2026-12-04 · branch
+  <code>feature/newIntensityCostFunction</code><br>
+  Status: design complete, all design choices decided; not implemented yet. Checked on the m05 recordings with stand-ins only
+  (section 8).<br>
   Implementation reference: <a href="notes.md"><code>notes.md</code></a> in this folder (keep both in sync).
 </div>
 
@@ -122,36 +125,38 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
 <h2 id="summary">Summary</h2>
 <div class="callout">
   <p style="margin-top:0">
-  The intensity term of the combined cost <code>intensityPIMLOP</code> hardly changes during a run (median 0.0017, against 0.35 for
-  the P-IMLOP term), so the two terms only balance at a weight near 0.99. The cause is the blur that gives the term its reach: it
-  also flattens the thin bone echo (section 1).
+  <strong>The problem.</strong> Today's intensity term hardly changes while the optimizer searches (median 0.0017, against 0.35 for
+  the P-IMLOP term). The blur that lets it "see" the bone from a distance also flattens the thin bone echo, so there is little left
+  to gain (section 1).
   </p>
   <p>
-  This document proposes a replacement that rests on three things bone shows in our images (section 3):
+  <strong>The idea.</strong> Score every pixel for how much it looks like a bone surface, then read that score along the bone lines
+  that a candidate pose predicts. Three things bone shows in our images (section 3) give the three ingredients:
   </p>
   <ol>
-    <li>a bright, thick echo: the <strong>reflection score \(R\)</strong>;</li>
-    <li>nothing below the echo: the <strong>nothing-below score \(S\)</strong>;</li>
-    <li>an echo that dims where the surface tilts away from the beam: the <strong>incidence weight \(w = c^{\,n}\)</strong>.</li>
+    <li>bone gives one of the brightest echoes: the <strong>reflection score \(R\)</strong>;</li>
+    <li>below the bone the image is (almost) empty: the <strong>nothing-below score \(S\)</strong>;</li>
+    <li>the echo fades where the surface tilts away from the beam: the <strong>incidence weight \(w = c^{\,n}\)</strong>.</li>
   </ol>
   <p>
-  \(R\) and \(S\) are filters. They are combined into a bone-likelihood map \(B = R \cdot S\), computed once per image, which decides
-  <em>what value</em> is read at a point. The incidence weight comes from the probe-facing geometry that the cost already computes and
-  decides <em>how much</em> each point counts; it changes with the pose. The cost is a weighted mean of the map along the predicted bone
-  lines (section 7.1). No segmentation, and nothing derived from it, is used.
+  \(R\) and \(S\) are image filters. Their product, blurred and rescaled for reach, is the <strong>bone-likelihood map</strong>
+  \(\hat B\), computed once per image. The incidence weight depends on the pose and decides how much each point on the predicted
+  line counts. The cost is one minus the weighted mean of \(\hat B\) along the predicted lines (section 7.1). Nothing from the bone
+  segmentation is used.
   </p>
   <p style="margin-bottom:0">
-  Status: designed, not implemented, not tested on our data. Section 8 lists the checks to run first, section 9 the open choices.
+  <strong>Status.</strong> All design choices are made; the remaining hyperparameters (\(\sigma_r\), \(n\), \(g\), \(L\)) are set by
+  sweeps. Section 8 shows what the m05 data already told us, section 9 what still has to be checked.
   </p>
 </div>
 
 <!-- ============================================================ -->
-<h2 id="problem">1. Problem</h2>
+<h2 id="problem">1. Why a new intensity term</h2>
 
 <h3>1.1 The current intensity term</h3>
 <p>
-The combined cost model <code>intensityPIMLOP</code> blends the intensity term \(I\) (cost model <code>intensityLine</code>)
-with the mean P-IMLOP match error \(P\):
+The combined cost model <code>intensityPIMLOP</code> mixes the intensity term \(I\) (cost model <code>intensityLine</code>) with the
+mean P-IMLOP match error \(P\):
 </p>
 \[
   C = w\, I + (1 - w)\, P .
@@ -159,113 +164,108 @@ with the mean P-IMLOP match error \(P\):
 <p>
 The intensity term
 (<a href="../../../functions/bonePoseOptimization/costModels/cost_intensityLine.m"><code>cost_intensityLine.m</code></a>)
-places sample points \(\mathbf{s}_{im}\) every 0.1 mm along the probe-facing intersection lines of plane \(i\) and computes
+cuts the bone mesh with every image plane, keeps the parts of the cut that face the probe, and places sample points
+\(\mathbf{s}_{im}\) every 0.1 mm along them. It then reads a blurred copy \(\tilde I_i\) of the image at those points:
 </p>
 \[
   I = 1 - \frac{1}{N_{\text{planes}}} \sum_{i=1}^{N_{\text{planes}}} \frac{1}{M_i} \sum_{m=1}^{M_i} \frac{\tilde I_i(\mathbf{s}_{im})}{255},
 \]
 <p>
-where \(\tilde I_i\) is the image blurred with a Gaussian of width \(\sigma\) and \(M_i\) the number of sample points (a plane without
-visible bone counts as 0 evidence).
+where \(M_i\) is the number of sample points in plane \(i\). A plane without visible bone counts as 0 evidence. The new term keeps
+exactly this structure (same planes, same sample points); it only changes <em>what</em> is read and <em>how much</em> each point counts.
 </p>
+
+<h3>1.2 It barely moves</h3>
 <p>
-In the sweep <code>intensityPIMLOP_20261106_144439_500</code> (420 runs) the two terms have similar sizes at the start pose,
-but during a run they change by very different amounts:
+In the sweep <code>intensityPIMLOP_20261106_144439_500</code> (420 runs) the two terms start at similar sizes, but change by very
+different amounts during a run:
 </p>
 <div class="table-wrap"><table>
   <tr><th>Quantity</th><th>Intensity term \(I\)</th><th>P-IMLOP term \(P\)</th></tr>
-  <tr><td>Value at the start pose</td><td>0.85 – 0.89 (depends on smoothing \(\sigma\))</td><td>0.90 – 1.88 (depends on \(\kappa\))</td></tr>
-  <tr><td>Median improvement over 325 runs that moved</td><td>0.0017</td><td>0.35</td></tr>
+  <tr><td>Value at the start pose</td><td>0.85 – 0.89 (depends on the blur \(\sigma\))</td><td>0.90 – 1.88 (depends on \(\kappa\))</td></tr>
+  <tr><td>Median improvement over the 325 runs that moved</td><td>0.0017</td><td>0.35</td></tr>
   <tr><td>Runs where the term got worse</td><td>20 %</td><td>6 %</td></tr>
 </table></div>
 <p>
-The P-IMLOP term changes about 140 times more. Even at \(w = 0.99\) it still provides about half of the cost decrease, and at
-\(w \le 0.95\) more than 90 %. The two terms would contribute equally only at \(w \approx 0.992\). A weight that close to 1
-makes it look as if the P-IMLOP term does not matter, while in fact the intensity term is the one that barely acts.
+The P-IMLOP term changes about 140 times more. The two terms only contribute equally at a weight \(w \approx 0.992\). A weight that
+close to 1 makes it look as if P-IMLOP hardly matters, while in fact the intensity term is the one that barely acts.
 </p>
 
-<h3>1.2 Why it barely moves</h3>
+<h3>1.3 The cause: one blur doing two jobs</h3>
 <p>
-Our bone echo is a very thin line (well under 1 mm) on an almost empty background, so the blur lowers its peak a lot:
+Our bone echo is a very thin line on an almost empty background, so blurring lowers its peak a lot (15 tibia images of the sweep,
+<code>validSnapshots_20260910_172849.mat</code>):
 </p>
 <div class="table-wrap"><table>
-  <tr><th>\(\sigma\) (mm)</th><th>Brightest blurred value (÷ 255)</th><th>Background (÷ 255)</th><th>Mean evidence at start pose</th></tr>
+  <tr><th>Blur \(\sigma\) (mm)</th><th>Brightest blurred value (÷ 255)</th><th>Background (÷ 255)</th><th>Mean evidence at start pose</th></tr>
   <tr><td>0</td><td>0.92</td><td>0.06</td><td>–</td></tr>
   <tr><td>1.5</td><td>0.24</td><td>0.06</td><td>0.155</td></tr>
   <tr><td>3</td><td>0.16</td><td>0.06</td><td>0.128</td></tr>
   <tr><td>5</td><td>0.12</td><td>0.07</td><td>0.109</td></tr>
 </table></div>
 <p>
-The start pose already sits between the background level and the blurred peak, so the term has only a few hundredths of room to
-improve. Values measured on the 15 tibia images of the sweep (dataset <code>validSnapshots_20260910_172849.mat</code>).
-</p>
-
-<h3>1.3 Root cause: one \(\sigma\) doing two jobs</h3>
-<p>
-The blur width \(\sigma\) is asked to do two jobs that pull in opposite directions:
+The start pose already sits between the background and the blurred peak, so only a few hundredths are left to gain. The blur width
+\(\sigma\) is asked to do two jobs that pull in opposite directions:
 </p>
 <ul>
-  <li><strong>Reach.</strong> A predicted line a few millimetres off the bone should still read some echo, so that the optimizer knows
-    where to go. This needs a large \(\sigma\).</li>
-  <li><strong>Telling bone from other bright lines.</strong> A thick bone echo should score higher than a thin line. This needs
-    \(\sigma\) close to the echo thickness.</li>
+  <li><strong>Reach:</strong> a predicted line a few millimetres off the bone should still read some echo, so the optimizer knows where
+    to go. That needs a wide blur.</li>
+  <li><strong>Telling bone from other bright structures:</strong> that needs the echo kept sharp and at full height.</li>
 </ul>
 <p>
-A large \(\sigma\) dilutes the bone too, which is why the term changes so little. On top of that, the plain mean along the predicted line
-treats every point the same, although the bone itself is unevenly bright (section 3.3), so even the correct pose does not score
-clearly better. This proposal separates the jobs: a per-image map tells bone from other lines (sections 5.1 – 5.3), a separate step gives
-reach (section 5.4), and a per-point weight handles the uneven brightness (section 6).
+On top of that, the plain mean treats every point on the predicted line the same, although the bone itself is unevenly bright
+(section 3.3), so even the correct pose does not score clearly better. The new term gives each job its own step: a per-image map
+tells bone from other structures (sections 5.1 – 5.3), a separate step gives reach without losing height (section 5.4), and a
+per-point weight handles the uneven brightness (section 6).
 </p>
 
 <!-- ============================================================ -->
-<h2 id="requirements">2. Requirements and scope</h2>
+<h2 id="requirements">2. Ground rules</h2>
 
-<h3>2.1 No segmentation</h3>
+<h3>2.1 No segmentation, only filters</h3>
 <p>
-The P-IMLOP term already uses the segmented bone surface. The new intensity term must <strong>not</strong> use the segmentation or any
-quantity computed by it, so that the two terms rest on independent evidence. The line we draw:
+The P-IMLOP term already uses the segmented bone surface. The new term must <strong>not</strong> use the segmentation or anything
+computed from it, so that the two terms rest on independent evidence. The line we draw:
 </p>
 <ul>
-  <li><strong>Segmentation</strong> makes decisions: "these pixels are bone, those are not". It looks at the whole image, compares
-    candidate lines and picks one.</li>
-  <li><strong>A filter</strong> makes no decisions. It applies the same local formula to every pixel and returns a score.
-    Blurring is a filter; so is everything in this document.</li>
+  <li><strong>Segmentation</strong> makes decisions: "these pixels are bone, those are not". It compares candidate lines and picks one.</li>
+  <li><strong>A filter</strong> makes no decisions. It applies the same local formula to every pixel and returns a score. Blurring is
+    a filter; so is everything in this document. Per-image statistics such as the median brightness are allowed: they describe the
+    image, they don't label pixels.</li>
 </ul>
 <p>
-The choice of where the bone is stays with the pose optimizer: it searches for the pose whose predicted bone lines land on the most
+Deciding where the bone is stays with the pose optimizer: it searches for the pose whose predicted bone lines land on the most
 bone-like pixels.
 </p>
 
 <h3>2.2 Fit with the optimization framework</h3>
 <ul>
-  <li>Same optimizer state (the 6D perturbation around the start pose), same image planes, and the same sample points along the
-    probe-facing intersection lines as <code>cost_intensityLine</code>.</li>
+  <li>Same optimizer state (the 6D perturbation around the start pose), same image planes, and the same sample points as
+    <code>cost_intensityLine</code>.</li>
   <li>Work that does not depend on the pose is done once, in <code>functions/bonePoseOptimization/inputPreparation/</code>. The cost
     function only reads prepared data; it loads no files and plots nothing.</li>
-  <li>The cost lies in [0, 1], with 0 best, like the other cost models, so it can be used on its own and inside a combined model with
-    P-IMLOP (section 7.3).</li>
+  <li>The cost lies in [0, 1], 0 is best, like the other cost models.</li>
 </ul>
 
 <h3>2.3 Assumptions</h3>
 <ul>
-  <li><strong>Linear probe.</strong> The sound is assumed to travel straight down the image columns, which fits our rectangular images.
-    The nothing-below score, the incidence weight and the existing probe-facing filter all rely on it. A convex probe would need a beam
-    direction per point, from a virtual apex \(\mathbf{a}\) behind the probe face,
-    \(\mathbf{b}(\mathbf{p}) = (\mathbf{p} - \mathbf{a})/\lVert \mathbf{p} - \mathbf{a} \rVert\), slanted windows for \(S\), and a new
-    pixel-to-mm mapping across the code. For now only linear probes are assumed.</li>
-  <li><strong>Phantom data.</strong> The images in this document come from a knee phantom (sections 3 and Appendix A).</li>
+  <li><strong>Linear probe.</strong> Sound travels straight down the image columns. The nothing-below score, the incidence weight and
+    the existing probe-facing filter all rely on this. A convex probe would need a beam direction per point, from a virtual apex
+    \(\mathbf{a}\) behind the probe face, \(\mathbf{b}(\mathbf{p}) = (\mathbf{p} - \mathbf{a})/\lVert \mathbf{p} - \mathbf{a} \rVert\),
+    slanted windows for \(S\), and a new pixel-to-mm mapping across the code.</li>
+  <li><strong>Phantom data.</strong> All images in this document come from a knee phantom.</li>
 </ul>
 
 <!-- ============================================================ -->
 <h2 id="observations">3. What bone looks like in our images</h2>
 <p>
-Three observations about bone in our images drive the method. Each one leads to one part of it.
+Three observations about bone drive the method. Each one leads to one ingredient.
 </p>
 <div class="fig-pair">
   <figure>
     <img src="figures/phantomFemurFrontal.png" alt="Phantom femur above the condyles, frontal view. Several thin bright horizontal lines in the upper third, speckle in between, and a thick curved bright band near the bottom.">
     <figcaption>Figure 1. Femur above the condyles, frontal view (knee phantom). Thin bright layer lines in the upper third are as
-      bright as the bone; the bone is the thick band near the bottom, with fainter echoes trailing just below it.</figcaption>
+      bright as the bone; the bone is the band near the bottom, with fainter echoes trailing just below it.</figcaption>
   </figure>
   <figure>
     <img src="figures/phantomTibiaMedialCondyle.png" alt="Phantom tibia medial condyle. A slanted bright line with two saturated spots and dim stretches, speckle above it and almost nothing below it.">
@@ -274,64 +274,57 @@ Three observations about bone in our images drive the method. Each one leads to 
   </figure>
 </div>
 <div class="table-wrap"><table>
-  <tr><th>Observation</th><th>Seen in</th><th>Part of the method</th></tr>
-  <tr><td>3.1 Bone is bright and thick, but other lines can be just as bright</td><td>Figure 1, Figure 5</td><td>Reflection score \(R\) (section 5.1)</td></tr>
-  <tr><td>3.2 Below the bone there is (almost) nothing</td><td>Figures 1, 2, Appendix A</td><td>Nothing-below score \(S\) (section 5.2)</td></tr>
-  <tr><td>3.3 The bone echo dims where the surface is tilted</td><td>Figure 2</td><td>Incidence weight \(w\) (section 6)</td></tr>
+  <tr><th>Observation</th><th>Seen in</th><th>Ingredient</th></tr>
+  <tr><td>3.1 Bone gives one of the brightest echoes, but other lines can be just as bright</td><td>Figure 1</td><td>Reflection score \(R\) (section 5.1)</td></tr>
+  <tr><td>3.2 Below the bone there is (almost) nothing</td><td>Figures 1, 2, 6</td><td>Nothing-below score \(S\) (section 5.2)</td></tr>
+  <tr><td>3.3 The bone echo fades where the surface is tilted</td><td>Figures 2, 5</td><td>Incidence weight \(w\) (section 6)</td></tr>
 </table></div>
 
-<h3>3.1 Bright and thick, but bright is not enough</h3>
+<h3>3.1 Bright, but bright is not enough</h3>
 <p>
-Bone reflects most of the sound, so its echo is among the brightest structures in the image (about 235 in the tibia images, where the
-display clips). Brightness alone, however, also picks up the thin layer lines in the upper third of Figure 1, which are as bright as the
-bone. What differs there is the thickness along the beam: the bone is a thick band, the layer lines are thin. The reflection score \(R\)
-rewards brightness that fills a depth range about as thick as the bone echo.
+Bone reflects most of the sound, so its echo is among the brightest things in the image; it often saturates the display. Brightness
+alone, however, also picks up the thin layer lines in the upper third of Figure 1, which are just as bright. One might hope that bone
+is at least thicker than such lines. On our probe it is not: the bone echo is about 0.4 mm thick, and at the same brightness other
+bright lines are just as thick. Bone only <em>looks</em> thicker where it saturates (section 8.1). So brightness is a useful first clue,
+but it needs help.
 </p>
-<div class="callout warn">
-  <div class="callout-title">Not true in every image</div>
-  In the tibia depth profiles (Figure 5) the bone echo is under 1 mm thick, about as thin as a layer line. There \(R\) cannot tell them
-  apart, and the other two clues have to do the work.
-</div>
 
 <h3>3.2 Nothing below the bone</h3>
 <p>
-Bone stops the sound, so the region right below it is (almost) empty. The layer lines in Figure 1 have tissue speckle under them, and in
-Figure 2 there is speckle above the bone line but almost nothing below it. In the tibia images the level 3 – 10 mm below the echo is at
-the background value (about 16) in most images (Appendix A). The nothing-below score \(S\) rewards pixels whose column is empty just below.
-</p>
-<div class="callout warn">
-  <div class="callout-title">Two things that weaken this clue</div>
-  The bone band in Figure 1 is followed by fainter trailing echoes just below it, so the look-down window has to skip a gap first
-  (section 5.2). The three lateral tibia images show texture both above and below the echo, so there the clue is weak.
-</div>
-
-<h3>3.3 The echo dims where the bone is tilted</h3>
-<p>
-Bone reflects sound like a mirror. Where the beam hits the surface squarely, the echo comes straight back to the probe and the bone looks
-bright. Where the surface is tilted, most of the echo bounces away sideways and misses the probe, so the bone looks dim or disappears.
-That is one reason for the dim stretches between saturated spots in Figure 2.
-</p>
-<p>
-\(R\) and \(S\) cannot fix this: they describe the image, and a dim stretch is dim in the image. With a plain mean along the predicted
-line, the tilted parts drag the score down even at the correct pose, so the dip of the cost at the correct pose is shallow. The pose,
-however, tells us where the surface is tilted. The incidence weight uses that to let squarely hit points count more than tilted ones.
+Bone stops the sound, so the region right under it is (almost) empty. The layer lines in Figure 1 have tissue, and often the bone echo
+itself, below them. In Figure 2 there is speckle above the bone line but almost nothing below it, and in most September tibia images
+the level 3 – 10 mm under the echo equals the background (Appendix A). This is the clue that does most of the work of telling bone
+from other bright lines (section 8.2). Two things weaken it: fainter <em>trailing echoes</em> right under the bone (Figure 1), and a few
+images with texture on both sides of the echo.
 </p>
 
-<h3>3.4 Support in the literature</h3>
+<h3>3.3 The echo fades where the bone is tilted</h3>
 <p>
-The region under bone is the main clue for telling bone from soft-tissue interfaces in bone-segmentation work [2][3][4], and reading a
-bone-enhanced image under the CT-predicted visible surface is an established registration approach [9][10][11][12]. This proposal uses the
-same two ideas, but only as filters, without the step that picks a line.
+Bone reflects sound like a mirror. Where the beam hits the surface squarely, the echo comes straight back and the bone looks bright.
+Where the surface is tilted, the echo bounces away sideways and the bone looks dim or disappears: that is one reason for the dim
+stretches in Figure 2. On our data the echo is fully bright up to about 15° of tilt and nearly gone by 25° (section 8.3).
 </p>
 <p>
-Two other clues were considered and left out: the length/continuity of a bright line, and its direction. The predicted bone line is
-already long and smooth, so reading along it rewards both without any extra term.
+No image filter can fix this: a dim stretch is dim in the image. With a plain mean along the predicted line, the tilted parts drag the
+score down even at the correct pose. The pose, however, tells us where the surface is tilted, so we can let squarely hit points count
+more.
+</p>
+
+<h3>3.4 Support in the literature, and clues left out</h3>
+<p>
+The region under the bone is the main clue for telling bone from soft-tissue interfaces in bone-segmentation work [2][3][4], and
+reading a bone-enhanced image under the CT-predicted visible surface is an established registration approach [9][10][11][12]. We use
+the same two ideas, but only as filters, without the step that picks a line.
+</p>
+<p>
+Two other clues were left out: the length/continuity of a bright line and its direction. The predicted bone line is already long and
+smooth, so reading along it rewards both without any extra term.
 </p>
 
 <!-- ============================================================ -->
-<h2 id="overview">4. Method overview</h2>
+<h2 id="overview">4. The method at a glance</h2>
 
-<h3>4.1 Two parts: what is read, and how much it counts</h3>
+<h3>4.1 Two parts: what value is read, and how much it counts</h3>
 <figure>
 <svg viewBox="0 0 760 345" width="100%" role="img" aria-labelledby="ovT ovD" style="background:var(--surface);border-radius:6px">
 <title id="ovT">Overview of the bone-likelihood intensity cost</title>
@@ -394,134 +387,107 @@ already long and smooth, so reading along it rewards both without any extra term
   <tr><td>Weight \(w = c^{\,n}\)</td><td>the image plane and the candidate pose</td><td>at every cost evaluation, from geometry the cost already computes</td><td><em>how much</em> that point counts</td></tr>
 </table></div>
 <p>
-The two parts do not overlap: changing the map never changes the weights, and the other way round. Each can be switched off for
-comparison: \(n = 0\) gives every point weight 1, and \(S = 1\) everywhere reduces \(B\) to \(R\).
+The two parts do not overlap: changing the map never changes the weights, and the other way round. Each ingredient can be switched
+off to compare against simpler versions: \(n = 0\) gives every point weight 1, \(\sigma_r = 0\) removes the reach step, and with both
+off and \(S = 1\) the term is close to today's.
 </p>
+<p>
+Where it ends (derived in sections 5 – 7): for every plane \(i\), the weighted mean of the map along the predicted lines, averaged over
+planes,
+</p>
+\[
+  C_{B} = 1 - \frac{1}{N_{\text{planes}}} \sum_{i=1}^{N_{\text{planes}}}
+  \frac{\sum_{m=1}^{M_i} w_{im}\, \hat B_i(\mathbf{s}_{im})}{\sum_{m=1}^{M_i} w_{im}} .
+\]
 
 <h3>4.2 Notation</h3>
 <div class="table-wrap" id="notationTable"><table>
   <tr><th>Symbol</th><th>Meaning</th><th>Unit</th></tr>
-  <tr><td>\(I(u, v)\)</td><td>Brightness of the B-mode image at column \(u\) and row \(v\) (row index grows with depth)</td><td>grey level 0 – 255</td></tr>
-  <tr><td>\(N_v\)</td><td>Number of rows (image depth in pixels)</td><td>–</td></tr>
-  <tr><td>\(\Delta_v\)</td><td>Pixel height (depth per row), \(H / N_v\)</td><td>mm</td></tr>
-  <tr><td>\(b\)</td><td>Background level: brightness of empty, sound-free regions</td><td>grey level</td></tr>
-  <tr><td>\(p\)</td><td>Echo peak level: brightness of a strong echo</td><td>grey level</td></tr>
-  <tr><td>\(t\)</td><td>Tissue level: mean window brightness that counts as "a full echo below", \(t = b + (p - b)\,h/L\) (section 5.2)</td><td>grey level</td></tr>
-  <tr><td>\(h\)</td><td>Thickness of the bone echo along depth, measured on our images (width at half height)</td><td>mm</td></tr>
-  <tr><td>\(\sigma_d\)</td><td>Width of the depth Gaussian in \(R\), \(\sigma_d = h / \sqrt{2\pi} \approx h / 2.5\)</td><td>mm</td></tr>
-  <tr><td>\(j\), \(k_j\)</td><td>Row offset from the current pixel in the depth average (0 = the pixel itself, + = deeper); Gaussian weight of that row</td><td>rows, –</td></tr>
-  <tr><td>\(T\), \(\tau\)</td><td>Thickness along depth of a bone band; of a thin layer line (used in the examples of section 5.1)</td><td>mm</td></tr>
-  <tr><td>\(g\)</td><td>Gap: depth skipped right below a pixel before its window starts</td><td>mm</td></tr>
-  <tr><td>\(L\)</td><td>Window length: depth range looked at below the gap</td><td>mm</td></tr>
-  <tr><td>\(L_{\min}\)</td><td>Shortest usable window near the bottom edge</td><td>mm</td></tr>
+  <tr><td>\(I(u, v)\)</td><td>Brightness of the B-mode image at column \(u\) and row \(v\) (row grows with depth)</td><td>grey level 0 – 255</td></tr>
+  <tr><td>\(N_v\), \(\Delta_v\)</td><td>Number of rows; pixel height (depth per row), \(H / N_v\)</td><td>–, mm</td></tr>
+  <tr><td>\(b\), \(p\)</td><td>Background level (empty regions) and echo peak level of one image</td><td>grey level</td></tr>
+  <tr><td>\(t\)</td><td>Tissue level: window brightness that counts as "a real echo below", \(t = b + (p - b)\,h/L\)</td><td>grey level</td></tr>
+  <tr><td>\(h\)</td><td>Thickness of the bone echo along depth (width at half height)</td><td>mm</td></tr>
+  <tr><td>\(\sigma_d\)</td><td>Width of the depth Gaussian in \(R\), \(\sigma_d = h / \sqrt{2\pi}\)</td><td>mm</td></tr>
+  <tr><td>\(j\), \(k_j\)</td><td>Row offset in the depth average (0 = the pixel itself, + = deeper); Gaussian weight of that row</td><td>rows, –</td></tr>
+  <tr><td>\(T\), \(\tau\)</td><td>Thickness along depth of a bright band; of a thin line (examples only)</td><td>mm</td></tr>
+  <tr><td>\(g\), \(L\), \(L_{\min}\)</td><td>Gap skipped below a pixel; length of the look-down window; shortest usable window</td><td>mm</td></tr>
   <tr><td>\(R, S, B\)</td><td>Reflection score, nothing-below score, bone-likelihood; one value per pixel</td><td>0 – 1</td></tr>
-  <tr><td>\(\sigma_r\)</td><td>Width of the 2D reach blur applied to \(B\) (section 5.4)</td><td>mm</td></tr>
-  <tr><td>\(\hat B\)</td><td>\(B\) after the reach step (section 5.4)</td><td>0 – 1</td></tr>
-  <tr><td>\(\mathbf{s}_{im}\), \(M_i\)</td><td>Sample point \(m\) on the predicted bone lines of plane \(i\); number of sample points of plane \(i\)</td><td>mm, –</td></tr>
-  <tr><td>\(\mathbf{n}_f\)</td><td>Outward unit normal of mesh face \(f\) at the candidate pose</td><td>–</td></tr>
-  <tr><td>\(\mathbf{e}_y\)</td><td>Unit image depth axis in 3D (<code>plane.ey</code>); the beam direction of a linear probe</td><td>–</td></tr>
-  <tr><td>\(c\)</td><td>Incidence, \(c = \mathbf{n}_f \cdot (-\mathbf{e}_y)\): 1 when the beam hits the surface squarely</td><td>–</td></tr>
-  <tr><td>\(n\), \(w\)</td><td>Incidence weight exponent; weight of a sample point, \(w = c^{\,n}\)</td><td>–</td></tr>
+  <tr><td>\(\sigma_r\), \(\hat B\)</td><td>Width of the reach blur; the map after the reach step</td><td>mm, 0 – 1</td></tr>
+  <tr><td>\(\mathbf{s}_{im}\), \(M_i\)</td><td>Sample point \(m\) on the predicted bone lines of plane \(i\); number of points in plane \(i\)</td><td>mm, –</td></tr>
+  <tr><td>\(\mathbf{n}_f\), \(\mathbf{e}_y\)</td><td>Outward unit normal of mesh face \(f\) at the candidate pose; image depth axis in 3D (<code>plane.ey</code>), the beam direction</td><td>–</td></tr>
+  <tr><td>\(c\), \(\theta\)</td><td>Incidence \(c = \mathbf{n}_f \cdot (-\mathbf{e}_y) = \cos\theta\); \(\theta\) is the angle between surface normal and beam</td><td>–, °</td></tr>
+  <tr><td>\(n\), \(w\)</td><td>Weight exponent; weight of a sample point, \(w = c^{\,n}\)</td><td>–</td></tr>
 </table></div>
 <p>
-In the code, images are stored as <code>[column, row]</code>, so \(I(u, v)\) is <code>image(u, v)</code>.
-We use the clipping function
+In the code, images are stored as <code>[column, row]</code>, so \(I(u, v)\) is <code>image(u, v)</code>. We use
+\(\operatorname{clip}(x) = \min\bigl(1, \max(0, x)\bigr)\).
 </p>
-\[
-  \operatorname{clip}(x) = \min\bigl(1, \max(0, x)\bigr).
-\]
 
 <!-- ============================================================ -->
-<h2 id="map">5. Per-image map: what value is read</h2>
+<h2 id="map">5. Part 1: the bone-likelihood map</h2>
 <p>
-Everything in this section is a filter on one image: the same local formula for every pixel, no decisions. The map depends only on the
-image, not on the pose, so it is computed once during input preparation.
+Everything in this part is a filter on one image: the same local formula for every pixel, no decisions. The map depends only on the
+image, so it is computed once during input preparation. It is built in four steps: \(R\), \(S\), their product \(B\), and the reach
+step that turns \(B\) into \(\hat B\).
 </p>
 
-<h3 id="reflection">5.1 Reflection score \(R\): is it bright and thick here?</h3>
-
-<h4>Definition</h4>
+<h3 id="reflection">5.1 Reflection score \(R\): is it bright here?</h3>
 <p>
-First average each pixel with its neighbours above and below it, along depth only (the same column, nothing sideways), with
-Gaussian weights:
+First average each pixel with its neighbours above and below it, along depth only (same column, nothing sideways), with Gaussian
+weights:
 </p>
 \[
   \bar I(u, v) = \frac{\sum_{j} k_j \, I(u, v + j)}{\sum_{j} k_j},
   \qquad
-  k_j = \exp\!\left( -\frac{(j\,\Delta_v)^2}{2\sigma_d^2} \right).
+  k_j = \exp\!\left( -\frac{(j\,\Delta_v)^2}{2\sigma_d^2} \right),
+  \qquad
+  \sigma_d = \frac{h}{\sqrt{2\pi}} .
 \]
 <p>
-Here \(j\) is a whole-number row offset: \(j = 0\) is the pixel itself, \(j = +1\) the row just below it (deeper) and \(j = -1\) the
-row just above it, so \(j\,\Delta_v\) is the depth distance in mm. \(k_j\) is the Gaussian weight of that row: largest at \(j = 0\)
-and smaller further away.
-</p>
-<p>
-The sums run over \(j = -J, \dots, J\) with \(J = \lceil 3\sigma_d / \Delta_v \rceil\) (the rows within \(3\sigma_d\)), keeping only
-the rows that lie inside the image (\(1 \le v + j \le N_v\)), so the top and bottom edges are not darkened. The width
-comes from the measured thickness \(h\) of the bone echo (see "Choosing the echo thickness" below):
+\(j\) is a whole-number row offset (\(j = +1\) is one row deeper), so \(j\,\Delta_v\) is a depth in mm. The sums run over the rows
+within \(3\sigma_d\) that lie inside the image, so the top and bottom edges are not darkened. Then rescale from background to echo
+peak:
 </p>
 \[
-  \sigma_d = \frac{h}{\sqrt{2\pi}} \approx \frac{h}{2.5}.
+  R(u, v) = \operatorname{clip}\!\left( \frac{\bar I(u, v) - b}{p - b} \right),
+  \qquad b = \text{median of the image}, \quad p = \text{99.9th percentile}.
 \]
 <p>
-Then map the result to the range 0 to 1, from background to echo peak:
+Empty background gives \(R = 0\), a strong echo \(R = 1\), speckle a small value. Because \(b\) and \(p\) are measured on each image,
+nothing is tuned by hand per image. In the code this is the existing <code>blurWithGaussian</code> (inside
+<code>smoothUltrasoundImages.m</code>) with zero blur across the image width.
 </p>
-\[
-  R(u, v) = \operatorname{clip}\!\left( \frac{\bar I(u, v) - b}{p - b} \right).
-\]
-<ul>
-  <li>Empty background gives \(R = 0\); an echo that fills the Gaussian gives \(R = 1\); speckle gives a small value.</li>
-  <li>In the code this is the existing <code>blurWithGaussian</code> (inside <code>smoothUltrasoundImages.m</code>) with sigma
-    along the image width set to 0.</li>
-</ul>
 
-<h4>Why average along depth</h4>
+<h4>Why average along depth, and what \(h\) does</h4>
 <p>
-"Thickness" in an ultrasound image is measured along the beam, which runs down the columns. Averaging along depth dilutes a
-bright structure by how much of the Gaussian it fills: a thin line is mixed with its dark neighbours and scores low, a thick band
-keeps its brightness. Bone and layer lines are both long sideways, so averaging sideways would not help tell them apart.
+In an ultrasound image, "thickness" is measured along the beam, down the columns. Averaging along depth dilutes a bright structure by
+how much of the Gaussian it fills: a line much thinner than the echo thickness \(h\) is mixed with its dark neighbours and scores about
+\(\tau / h\); a band of thickness \(T\) peaks at \(\operatorname{erf}\!\bigl(T / (2\sqrt{2}\,\sigma_d)\bigr)\), about 0.8 at \(T = h\)
+and about 1 at \(T \ge 2h\). The choice \(\sigma_d = h/\sqrt{2\pi}\) is what makes a thin line score exactly as with a box average of
+height \(h\).
 </p>
-<div class="table-wrap"><table>
-  <tr><th>Bright structure along depth</th><th>Peak score \(R\)</th><th>Example (\(h = 2.4\) mm)</th></tr>
-  <tr><td>Thin line, thickness \(\tau \ll \sigma_d\)</td><td>\(\approx \tau / h\)</td><td>\(\tau = 0.4\) mm: about 0.17</td></tr>
-  <tr><td>Band of thickness \(T\)</td><td>\(\operatorname{erf}\!\bigl(T / (2\sqrt{2}\,\sigma_d)\bigr)\)</td><td>\(T = h\): about 0.8; \(T \ge 2h\): about 1</td></tr>
-</table></div>
 <p>
-The choice \(\sigma_d = h/\sqrt{2\pi}\) is what makes a thin line score \(\tau/h\), the same as a box average of height \(h\).
-The best \(h\) is the thickness of the bone echo itself:
+\(h\) is a physical property of the probe and scanner setting, so it is a <strong>fixed, measured parameter</strong>
+(<code>boneEchoThicknessMm</code>), not a tuning knob. On our m05 recordings it is <strong>\(h = 0.4\) mm</strong> (section 8.1), so
+\(\sigma_d \approx 0.16\) mm, about 3 pixels. That has an honest consequence: on our probe \(R\) is close to the rescaled brightness,
+and its thickness effect hardly separates bone from other lines (section 3.1). The depth average is still worth keeping: it costs
+nothing, smooths single-pixel speckle, and does tell thick from thin on a probe with longer pulses.
 </p>
-<ul>
-  <li>Smaller \(h\): thin layer lines score higher, and when \(h\) is no thicker than a layer line both score about the same.</li>
-  <li>Larger \(h\): the bone is diluted as well. Both scores shrink, and the cost changes less during a run (the problem of
-    section 1.2).</li>
-</ul>
-<div class="callout warn">
-  <div class="callout-title">Only helps where the bone echo is thicker than the false lines</div>
-  In the tibia depth profiles (Figure 5) the bone echo is under 1 mm thick, about as thin as a layer line, so \(R\) barely tells
-  them apart there. In the phantom femur image (Figure 1) the bone band looks clearly thicker than the layer lines, so there it
-  should help. A sloped surface also looks thicker along the column than it really is.
-</div>
 
 <h4>Box or Gaussian</h4>
 <p>
-A box average of height \(h\) and a Gaussian with \(\sigma_d = h/\sqrt{2\pi}\) tell thick from thin about equally well. They
-differ in how the cost behaves as a predicted bone line moves across a band:
-</p>
-<div class="table-wrap"><table>
-  <tr><th></th><th>Box, height \(h\)</th><th>Gaussian, \(\sigma_d\) (chosen)</th></tr>
-  <tr><td>Meaning</td><td>Fraction of the window filled by echo; a thin line scores exactly \(\tau/h\)</td><td>Centre weighted more; a thin line scores about \(\tau/h\)</td></tr>
-  <tr><td>Inside a thick band</td><td>Flat top: every position inside the band scores the same</td><td>A peak at the centre of the band</td></tr>
-  <tr><td>Cost as the line moves</td><td>Kinks where the window edge crosses the echo</td><td>Changes smoothly</td></tr>
-  <tr><td>Code</td><td>New</td><td>Already exists (<code>blurWithGaussian</code>)</td></tr>
-</table></div>
-<p>
-The optimizer (CMA-ES) needs no gradients, but a smooth cost with one clear lowest point is still easier to search and gives
-more consistent results across seeds.
+A box average of height \(h\) and a Gaussian with \(\sigma_d = h/\sqrt{2\pi}\) tell thick from thin about equally well. They differ in
+how the cost behaves as a predicted line moves across a band: the box gives a flat top inside a thick band and kinks where its edges
+cross the echo; the Gaussian gives one smooth dip with its lowest point at the band centre, and already exists in the code. CMA-ES
+needs no gradients, but a smooth cost with one clear minimum is easier to search and gives more consistent results across seeds. The
+Gaussian is used.
 </p>
 <p>
-Try it below. The made-up image has a thin layer line, speckle, and a thicker bone band 12 mm below it, both sloped. The coral
-line is the predicted bone line from the mesh, shifted by \(\Delta\): \(\Delta = 0\) lies on the bone, \(\Delta = -12\) mm on
-the layer line. The cost is \(1 - \text{mean } R\) along that line: the cost of section 7.1 without \(S\), reach and weights.
+Try it below. The made-up image has a thin layer line, speckle, and a thicker bone band 12 mm below it, both sloped. The coral line is
+the predicted bone line, shifted by \(\Delta\): \(\Delta = 0\) lies on the bone, \(\Delta = -12\) mm on the layer line. The cost is
+\(1 - \text{mean } R\) along that line, the cost of section 7.1 without \(S\), reach and weights. The demo uses thick echoes
+(\(h \approx 2.4\) mm) so the effect is easy to see.
 </p>
 <div class="demo" id="r3demo">
   <div class="controls" style="margin-top:0">
@@ -562,118 +528,81 @@ the layer line. The cost is \(1 - \text{mean } R\) along that line: the cost of 
   <p class="lbl">Grey dashed: raw image (no averaging). Blue: Gaussian along depth. Orange: box (when ticked). Coral dot: current \(\Delta\).</p>
 </div>
 <p>
-Things to try: tick the box and compare the dips around (Delta = 0). At the default \(T = h\) the box gives a V with a sharp tip and kinks
-at its sides, the Gaussian a smooth bowl; raise \(T\) to 4 mm and the box dip gets a flat bottom, where every position inside the
-band costs the same. Set \(T = \tau = 0.4\) mm (like the tibia images) and see both dips become equally deep; raise \(\sigma_d\) well above \(T/2.5\) and see the bone dip get shallower too.
-Each dip is only about \(T\) plus a few \(\sigma_d\) wide, so a predicted line further away gets no pull: that is the reach
-question of section 5.4.
+Things to try: tick the box and compare the dips around \(\Delta = 0\). At \(T = h\) the box gives a V with kinks at its sides, the
+Gaussian a smooth bowl; raise \(T\) to 4 mm and the box dip gets a flat bottom. Set \(T = \tau = 0.4\) mm, like our real echoes, and
+both dips become equally deep: thickness no longer helps. Each dip is only about \(T\) plus a few \(\sigma_d\) wide, so a predicted line
+further away gets no pull; that is the job of the reach step (section 5.4).
 </p>
-
-<h4>Choosing the echo thickness \(h\)</h4>
-<p>
-\(h\) describes something physical: how thick the bone echo is along the beam. That depends mainly on the probe (how long its
-sound pulse is) and the scanner setting, plus the roughness and tilt of the surface. It is therefore a <strong>fixed
-parameter</strong> (<code>boneEchoThicknessMm</code>, under <code>fixedParameters</code>), set by us from our own images and
-measured again when the probe or scanner setting changes. It is given in mm, so it does not depend on the pixel size.
-</p>
-<p>
-How it was measured on m05 (<code>measureBoneEchoThickness.m</code>), by script rather than by a person picking profiles, and with no
-segmentation output:
-</p>
-<ol>
-  <li>At the marker-based bone pose, predict where the bone surface lies in each image column and how squarely it faces the beam.</li>
-  <li>In each column, find the echo peak within ±3 mm of the predicted surface (the echo sits about 1 mm off the prediction).</li>
-  <li>Measure the depth range where the brightness is above halfway between the background and the echo peak, on the stored image
-    (clipping included, because \(R\) reads the stored image).</li>
-  <li>Use only places where the surface faces the beam within 10° (\(c \approx 1\)): a sloped surface looks thicker along the column
-    than it is. Take the median.</li>
-</ol>
-<div class="table-wrap"><table>
-  <tr><th></th><th>Points</th><th>Median width at half height</th><th>IQR</th></tr>
-  <tr><td>Femur</td><td>875</td><td>0.40 mm</td><td>0.29 – 0.51 mm</td></tr>
-  <tr><td>Tibia</td><td>1288</td><td>0.45 mm</td><td>0.36 – 0.52 mm</td></tr>
-  <tr><td>All</td><td>2163</td><td>0.43 mm</td><td>0.33 – 0.52 mm</td></tr>
-</table></div>
-<ul>
-  <li>Femur and tibia differ by less than their spread, so one value serves both. The width does not grow with tilt over 0 – 30°.</li>
-  <li>Clipping widens the measurement: saturated echoes 0.47 mm, unsaturated 0.30 mm.</li>
-  <li>24% of the bone echoes have a trailing echo above half height within 3 mm below them.</li>
-  <li><strong>The bone echo is not thicker than other bright lines of the same brightness.</strong> Bright lines at least 3 mm above
-    the bone measure 0.27 mm against 0.42 mm for bone, but at matched peak brightness the widths are the same (for example 0.28 against
-    0.27 mm at peaks of 100 – 150). The bone only looks thicker because it saturates (56% of bone echoes clipped, 0% of the other
-    lines). On this probe the thickness clue of \(R\) therefore adds nothing beyond brightness, and telling bone from layer lines rests
-    mostly on \(S\), which does that well (section 5.2).</li>
-</ul>
-<div class="callout">
-  <div class="callout-title">Decided (O5, 2026-12-04): \(h = 0.4\) mm, measured on m05</div>
-  The measured median, 0.43 mm, rounded; one value for both bones. Then \(\sigma_d = h/\sqrt{2\pi} \approx 0.16\) mm, about 3 pixels,
-  so \(R\) is close to the rescaled image brightness. Rerun <code>measureBoneEchoThickness.m</code> when the probe or scanner settings
-  change. \(h\) is not swept for now: its effect is small next to the seed scatter, and a check sweep (0.5×, 1×, 2×) can follow once
-  the ground truth is accurate. The demos below keep \(h = 2.4\) mm so the effects are easy to see; it is an illustration, not our
-  probe. Caveats: one session, at the marker pose (about 1 mm off the echo).
-</div>
-
-<h4>Relation to the current intensity term</h4>
-<p>
-On its own, \(R\) is the smoothing of the current intensity term with different settings, not a new idea: it keeps only the second of
-the two jobs of section 1.3. The new parts of this proposal are the nothing-below score \(S\), the separate reach step and the incidence
-weighting.
-</p>
-<div class="table-wrap"><table>
-  <tr><th>Step</th><th>Smoothing</th><th>Normalization</th><th>What it adds</th></tr>
-  <tr><td>Current <code>cost_intensityLine</code></td><td>Gaussian in both directions, \(\sigma\) = 1.5 – 5 mm, sized for reach</td><td>÷ 255</td><td>–</td></tr>
-  <tr><td>\(R\)</td><td>Gaussian along depth only, \(\sigma_d\) from \(h\)</td><td>\((\bar I - b)/(p - b)\), clipped</td><td>Thick echoes score higher than thin lines; full 0 – 1 range</td></tr>
-  <tr><td>\(B = R \cdot S\)</td><td>as \(R\)</td><td>as \(R\)</td><td>Nothing-below clue</td></tr>
-  <tr><td>\(\hat B\)</td><td>reach step (section 5.4)</td><td>back to 0 – 1</td><td>Pull toward the bone from a few mm away</td></tr>
-  <tr><td>Weighted mean (section 6)</td><td>–</td><td>–</td><td>Tilted, dim parts of the bone count less</td></tr>
-</table></div>
 
 <h3 id="below">5.2 Nothing-below score \(S\): is it empty under me?</h3>
-
-<h4>Definition</h4>
 <p>
-For each pixel, look down its own column. Skip a gap \(g\) (to step over the pixel's own echo), then take a window of length \(L\).
-The rows in the window are
+For each pixel, look down its own column. Skip a gap \(g\) (to step over the pixel's own echo and anything trailing it), then average
+the brightness over a window of length \(L\):
 </p>
 \[
-  \mathcal{W}(u, v) = \bigl\{\, v' \in \{1, \dots, N_v\} \;:\; g \lt (v' - v)\,\Delta_v \le g + L \,\bigr\}.
-\]
-<p>
-Average the brightness in the window:
-</p>
-\[
+  \mathcal{W}(u, v) = \bigl\{\, v' \in \{1, \dots, N_v\} \;:\; g \lt (v' - v)\,\Delta_v \le g + L \,\bigr\},
+  \qquad
   \mu(u, v) = \frac{1}{|\mathcal{W}(u, v)|} \sum_{v' \in \mathcal{W}(u, v)} I(u, v').
 \]
 <p>
-Compare this average with two reference levels: the background \(b\) ("truly empty") and the tissue level \(t\) ("a real echo
-lies below", chosen below):
+Compare that average with the background \(b\) ("truly empty") and the tissue level \(t\) ("a real echo lies below"):
 </p>
 \[
   S(u, v) =
   \begin{cases}
     \operatorname{clip}\!\left( 1 - \dfrac{\mu(u, v) - b}{t - b} \right) & \text{if } |\mathcal{W}(u, v)|\,\Delta_v \ge L_{\min}, \\[10pt]
-    1 & \text{otherwise (window cut off by the bottom edge, see below).}
+    1 & \text{otherwise (window cut off by the bottom edge).}
   \end{cases}
 \]
 <ul>
   <li>Window as dark as the background: \(S = 1\), "nothing below me, I could be bone".</li>
-  <li>Window as bright as \(t\) or brighter: \(S = 0\), "there is a real echo under me, I am probably not bone".</li>
-  <li>Faint speckle below: \(S\) only somewhat below 1.</li>
+  <li>Window as bright as \(t\) or brighter: \(S = 0\), "a real echo lies under me, I am probably not bone".</li>
+  <li>Faint speckle below: \(S\) only a little below 1.</li>
 </ul>
+
+<h4 id="tissue">The tissue level \(t\)</h4>
+<p>
+\(S\) does not need to know what "typical tissue" looks like; it only has to notice that a real echo lies below. The case that matters
+most is a tissue line above the bone, whose window contains the bone echo itself. So \(t\) is set to the window mean when the window
+holds exactly one full echo of thickness \(h\) and peak \(p\) on background \(b\):
+</p>
+\[
+  t = b + (p - b)\,\frac{h}{L}
+  \qquad\Longleftrightarrow\qquad
+  \frac{t - b}{p - b} = \frac{h}{L}.
+\]
+<p>
+One full echo in the window gives \(S \approx 0\), while faint speckle or a weak trailing echo lowers \(S\) only partly. The rule adds no
+setting of its own: \(b\) and \(p\) come from the image, \(h\) is measured once, and \(L\) is already a setting. With \(h = 0.4\) mm and
+the starting window \(L = 6\) mm the fraction is about 0.067. On m05 this gives bone echoes a median \(S\) of 0.99 and other bright lines
+above the bone 0.00 (section 8.2).
+</p>
+
+<h4>The gap \(g\) and trailing echoes</h4>
+<p>
+In Figure 1 the bone band is followed by fainter echoes just below it. If the gap is too small, the bone pixel's window contains them,
+\(\mu\) rises, and the bone is treated like a layer line. The gap must be at least as large as the distance \(\tau\) from the bone to
+the end of its trailing echoes. A gap that is too large has the opposite risk: it ignores the first millimetres under a layer line, so
+a layer with tissue only right under it can look like bone. On m05 a quarter of the bone echoes have a trailing echo within 3 mm, and
+a 3 mm gap scores clearly better than 1 mm (section 8.2), so the gap sweep starts at <strong>3 mm</strong>.
+</p>
+
+<h4>The window \(L\) and the bottom edge</h4>
+<p>
+The window must be long enough to average out speckle, and short enough to stop above the reverberation line, which appears about one
+bone depth further down (about 20 mm deeper in the tibia images). Its sweep starts at <strong>6 mm</strong>. Near the bottom of the
+image, part of the window falls outside the image. The rule above uses the part that is inside; if that is shorter than
+\(L_{\min} = 3\) mm, \(S = 1\), so the edge neither helps nor hurts the pixel and \(R\) alone decides. (Treating any cut-off window as
+empty would let \(S\) rest on one or two noisy pixels; setting \(S = 0\) would make deep bones impossible.) In our images the bone lies
+well above the bottom, so this rarely matters.
+</p>
 
 <h4>The dark stripe above bright structures</h4>
 <p>
 \(S\) at a pixel describes its window, not the pixel itself. A bright structure at depth \(d\) lowers \(S\) for every pixel at depth
-\(z\) whose window reaches it:
-</p>
-\[
-  d - g - L \;\le\; z \;\lt\; d - g .
-\]
-<p>
-So in the \(S\) map every bright structure casts a dark stripe <em>upward</em>, of height \(L\), ending a distance \(g\) above the
-structure. Increasing the gap by some amount moves the stripe up by the same amount (Figure 4).
-The stripe itself is harmless: it lies in tissue, where \(R\) is low anyway, so \(B\) stays low there. What matters is whether
-the bone pixel's own window is empty.
+\(z\) with \(d - g - L \le z \lt d - g\). So in the \(S\) map every bright structure casts a dark stripe <em>upward</em>, of height
+\(L\), ending a distance \(g\) above the structure (Figure 4). The stripe is harmless: it lies in tissue, where \(R\) is low anyway.
+What matters is whether the bone pixel's own window is empty.
 </p>
 <figure>
 <svg viewBox="0 0 680 500" width="100%" role="img" aria-labelledby="fig3t fig3d" style="background:var(--surface);border-radius:6px">
@@ -713,88 +642,10 @@ the bone pixel's own window is empty.
   larger gap (right) the windows sit lower, so the stripe moves up. The bone pixel's own window is empty in both cases.</figcaption>
 </figure>
 
-<h4>Trailing echoes under the bone</h4>
-<p>
-In Figure 1 the bone band is followed by fainter echoes just below it. If the gap is small, the bone pixel's window contains them,
-\(\mu\) rises, \(S\) drops, and the bone is treated like a layer with tissue under it. The fix is a gap larger than the bone band
-plus its trailing echoes. If \(\tau\) is the distance from the bone pixel to the end of its trailing echoes:
-</p>
-\[
-  g \ge \tau \quad\Longrightarrow\quad \text{the trailing echoes fall outside the bone pixel's window.}
-\]
-<div class="callout warn">
-  <div class="callout-title">Trade-off</div>
-  A large gap also ignores the first millimetres under a layer line. A layer with tissue only right under it can then look like
-  bone. The gap should be just larger than \(\tau\), measured on our own femur and tibia images.
-</div>
-
-<h4>Bottom edge of the image</h4>
-<p>
-The window only looks down the same column, so the top, left and right edges need no special care. Near the bottom, part or all
-of the window falls outside the image, where nothing is known. The rule in the definition above:
-</p>
-<ul>
-  <li>Use the part of the window that lies inside the image.</li>
-  <li>If that part is shorter than \(L_{\min}\) (for example 3 mm), set \(S = 1\): \(R\) alone decides there.</li>
-</ul>
-<div class="table-wrap"><table>
-  <tr><th>Alternative</th><th>Effect</th></tr>
-  <tr><td>Treat any cut-off window as empty (\(L_{\min} = 0\))</td><td>Simple, but \(S\) may rest on one or two noisy pixels.</td></tr>
-  <tr><td>Minimum length \(L_{\min}\), otherwise \(S = 1\) (proposed)</td><td>The edge neither helps nor hurts a pixel.</td></tr>
-  <tr><td>\(S = 0\) when the window does not fit</td><td>Bright structures near the bottom can never count as bone. Too strict for deep bones.</td></tr>
-</table></div>
-<p>
-In our tibia images the bone lies at 12 – 21 mm in a 48 mm deep image, so the bottom edge rarely matters.
-</p>
-
-<h4 id="tissue">Tissue level \(t\)</h4>
-<p>
-Tissue cannot be told from bone by brightness alone: a tissue line can be as bright as bone. Bone is usually thicker, though, and
-thickness is already the job of \(R\) (section 5.1). So \(S\) does not try to describe "typical tissue". It only has to notice that
-a real echo lies below. The case that matters most is a tissue line above the bone, whose window contains the bone echo itself.
-(Correction after the O5 measurement, section 5.1: on m05 the bone echo is no thicker than other bright lines of the same brightness;
-it only looks thicker because it saturates. The rule below still works, and \(S\) carries most of the job of telling bone from layer
-lines.)
-</p>
-<p>
-A window of length \(L\) that holds exactly one full echo of thickness \(h\) and peak \(p\) on background \(b\) has the mean
-\(b + (p - b)\,h/L\). That is the tissue level:
-</p>
-\[
-  t = b + (p - b)\,\frac{h}{L}
-  \qquad\Longleftrightarrow\qquad
-  \frac{t - b}{p - b} = \frac{h}{L}.
-\]
-<ul>
-  <li>One full echo in the window gives \(S \approx 0\).</li>
-  <li>Faint speckle or trailing echoes below lower \(S\) only partly, so noise under the bone does not wipe out its score.</li>
-  <li>No new setting: \(b\) and \(p\) come from each image, \(h\) is measured once (O5), and \(L\) is already a setting.</li>
-</ul>
-<div class="table-wrap"><table>
-  <tr><th>Echo thickness \(h\)</th><th>Window \(L\)</th><th>\(\dfrac{t - b}{p - b}\)</th></tr>
-  <tr><td>0.4 mm (measured on m05, O5)</td><td>6 mm (start of its sweep)</td><td>0.067</td></tr>
-  <tr><td>2.4 mm (demo value)</td><td>6.4 mm (demo value)</td><td>0.38</td></tr>
-</table></div>
-<div class="callout">
-  <div class="callout-title">Decided (O1, 2026-12-04): the tissue level follows from \(b\), \(p\), \(h\) and \(L\)</div>
-  The rule has a physical meaning ("one full echo below gives \(S = 0\)"), classifies no pixel, and adds nothing to tune or sweep.
-  The earlier candidate, a percentile of the pixels above background, was dropped: its percentile has no physical meaning, it is
-  sensitive when tissue is only a few grey levels above background (16 – 31 against 16 in the September tibia images), and it
-  describes typical tissue, which is not what \(S\) needs. Checked on m05 with the measured \(h = 0.4\) mm and \(L = 6\) mm (fraction 0.067; an
-  earlier guessed sanity range of 0.1 – 0.4 is dropped): along single column profiles, bone echoes get a median \(S\) of 0.99 with a
-  3 mm gap (0.77 with 1 mm), other bright lines above the bone 0.00. The 3 mm gap is the better start because of trailing echoes.
-</div>
-<div class="callout warn">
-  <div class="callout-title">What no pixel filter solves</div>
-  Bright, thick tissue with nothing below looks like bone to both \(R\) and \(S\). Only the pose can separate that case: the predicted
-  line has the bone's shape, and incidence weighting (section 6) favours where the bone should be bright.
-</div>
-
 <h4>Try it</h4>
 <p>
-A made-up image with a thin layer line at 8 mm, tissue speckle, and a bone band at 32 mm. Click a pixel in any of the four
-pictures to see its depth profile and scores. The three lower pictures are the \(R\), \(S\) and \(B\) maps: one cell per pixel,
-white = 1, black = 0.
+A made-up image with a thin layer line at 8 mm, tissue speckle, and a bone band at 32 mm. Click a pixel in any of the four pictures
+to see its depth profile and scores. The lower pictures are the \(R\), \(S\) and \(B\) maps: one cell per pixel, white = 1, black = 0.
 </p>
 <div class="demo" id="demo">
   <div class="demo-grid">
@@ -824,131 +675,123 @@ white = 1, black = 0.
   </div>
 </div>
 <p>
-Things to try: compare the layer line with the bone; tick "Trailing echoes" and see the bone fade in the \(B\) map at
-\(g = 0.8\) mm; then raise the gap to 4 mm and see it return. Demo settings: \(\Delta_v = 0.8\) mm, \(b = 16\), \(p = 235\),
-\(h = 2.4\) mm (\(\sigma_d \approx 0.96\) mm; an illustration, our probe measures 0.4 mm), \(L = 6.4\) mm (8 demo rows; the
-real setting starts at 6 mm), so
-\(t = b + (p - b)\,h/L \approx 98\). The layer line has only
-faint speckle below, so it is told apart from the bone mainly by \(R\) (it is thin), while \(S\) stays fairly high for it.
+Things to try: compare the layer line with the bone; tick "Trailing echoes" and see the bone fade in the \(B\) map at \(g = 0.8\) mm;
+then raise the gap to 4 mm and see it return. The demo uses 0.8 mm rows, \(b = 16\), \(p = 235\), \(h = 2.4\) mm and \(L = 6.4\) mm
+(8 rows), so \(t \approx 98\). Its layer line has only faint speckle below, so here it is told apart from the bone mainly by \(R\)
+(it is thinner than the demo's thick bone band); in our real images the bone echo below a layer line does that job through \(S\).
 </p>
 
 <h3 id="combine">5.3 Bone-likelihood \(B = R \cdot S\)</h3>
 <p>
-Multiply the two scores pixel by pixel:
+Multiply the two scores pixel by pixel (in MATLAB <code>B = R .* S</code>, an element-wise product):
 </p>
 \[
   B(u, v) = R(u, v)\; S(u, v).
 \]
 <p>
-\(R\), \(S\) and \(B\) all have the same size as the image, so this is an element-wise product (in MATLAB <code>B = R .* S</code>,
-not a matrix product). A pixel scores high only when both clues agree:
+A pixel scores high only when both clues agree:
 </p>
 <div class="table-wrap"><table>
   <tr><th>Pixel</th><th>\(R\)</th><th>\(S\)</th><th>\(B\)</th></tr>
-  <tr><td>Bone band</td><td>high (bright, thick)</td><td>high (empty below)</td><td>high</td></tr>
-  <tr><td>Thin layer line</td><td>low to medium (thin)</td><td>low if an echo lies below, fairly high over faint speckle</td><td>low</td></tr>
+  <tr><td>Bone echo</td><td>high (bright)</td><td>high (empty below)</td><td>high</td></tr>
+  <tr><td>Bright layer line above the bone</td><td>high</td><td>low (an echo lies below)</td><td>low</td></tr>
   <tr><td>Speckle in tissue</td><td>low</td><td>medium</td><td>low</td></tr>
   <tr><td>Background below the bone</td><td>0</td><td>high</td><td>0</td></tr>
 </table></div>
-<div class="callout">
-  <div class="callout-title">Name</div>
-  \(B\) is called a bone-likelihood because it is high where bone is likely. It is a score between 0 and 1, not a calibrated
-  probability.
-</div>
+<p>
+\(B\) is called a bone-likelihood because it is high where bone is likely; it is a score between 0 and 1, not a calibrated
+probability. One case no pixel filter can solve: a bright structure with nothing below it that is not bone looks like bone to both
+\(R\) and \(S\). Only the pose can separate that case: the predicted line has the bone's shape, and the incidence weight (section 6)
+favours the places where the bone should be bright.
+</p>
 
 <h3 id="reach">5.4 Reach: a pull from a few millimetres away</h3>
 <p>
-\(B\) is sharp: it is high only on the bone band. Read directly, the cost gives the optimizer no hint when a predicted line is a few
-millimetres off the bone. Today this is solved by blurring, which is exactly what lowers the peak (section 1.2). The reach step turns
-\(B\) into \(\hat B\), which still pulls from a distance but keeps the full 0 – 1 range: blur \(B\) with a Gaussian of width
-\(\sigma_r\) and rescale each blurred map so its maximum is 1 again,
-</p>
-\[\hat B_i = \frac{G_{\sigma_r} * B_i}{\max\,(G_{\sigma_r} * B_i)}\]
-<p>
-The blur gives the pull from a distance; the rescale undoes the loss of peak height that plain blurring causes. Like \(B\), it depends
-only on the image, so it is computed once per image during input preparation and costs nothing per pose. \(\sigma_r = 0\) leaves
-\(B\) unchanged, which is the "off" setting for comparisons.
-</p>
-<div class="callout">
-  <div class="callout-title">Decided (O2, 2026-11-30): blur and rescale, no distance score</div>
-  Both steps are filters applied the same way to every image; no pixel is labelled bone or not-bone, and the maximum is a per-image
-  statistic like \(b\) and \(p\). The alternative, a capped distance score \(\tfrac{1}{2}(d/\sigma)^2\) from each sample point to the
-  nearest bone-like pixel, was dropped: measuring \(d\) needs a target, and deciding which pixels are bone-like is recognition, a
-  segmentation step, even in a soft form. Its one advantage, the same unit as the P-IMLOP position term, is left to the weighting of
-  a combined model, if one is made later (O4: stand-alone for now).
-</div>
-
-<!-- ============================================================ -->
-<h2 id="incidence">6. Per-pose weighting: how much each point counts</h2>
-<p>
-Section 3.3 showed that the bone echo dims where the surface is tilted, and that no filter on the image can undo that. The pose can:
-for every sample point it tells how squarely the beam hits the predicted surface. The idea is to count each sample point by how bright we
-expect the bone to be there. Points where the predicted surface faces the probe squarely count fully; points on tilted surface count less.
-\(R\) and \(S\) decide <em>what value</em> is read at a point; the weight decides <em>how much</em> that point counts. So this is not a
-new map and it does not overlap with \(R\) or \(S\).
-</p>
-
-<h3>6.1 How the incidence is computed</h3>
-<p>
-For a sample point on mesh face \(f\), with outward unit normal \(\mathbf{n}_f\) at the candidate pose, and the image depth axis
-\(\mathbf{e}_y\) (<code>plane.ey</code>, the beam direction of a linear probe):
+\(B\) is sharp: it is high only on the bone echo. Read directly, it gives the optimizer no hint when a predicted line is a few
+millimetres off. Plain blurring would give that hint but lowers the peak, the very problem of section 1.3. The reach step therefore
+blurs and then rescales each image's map so its maximum is 1 again:
 </p>
 \[
-  c = \mathbf{n}_f \cdot (-\mathbf{e}_y).
+  \hat B_i = \frac{G_{\sigma_r} * B_i}{\max\,(G_{\sigma_r} * B_i)} .
 \]
 <p>
-\(c = 1\) means the surface faces the probe squarely; \(c = \cos 30^\circ \approx 0.87\) is the edge of today's facing filter.
+The blur gives the pull from a distance; the rescale restores the full 0 – 1 range. Both are filters: no pixel is labelled, and the
+maximum is a per-image statistic like \(b\) and \(p\). The step depends only on the image, so it is done once per image and costs
+nothing per pose. \(\sigma_r\) is a hyperparameter (the checks of section 8 used 1.5 mm); \(\sigma_r = 0\) switches reach off.
+A distance-based alternative (a score that grows with the distance from each sample point to the nearest bone-like pixel) was
+rejected: finding "bone-like pixels" is a recognition step, which the ground rules exclude.
 </p>
+
+<!-- ============================================================ -->
+<h2 id="incidence">6. Part 2: the incidence weight</h2>
 <p>
-Nothing new has to be computed. The current intensity cost already needs the normals to decide which parts of the cut face the probe
-(the far side of the bone can't be seen), and it computes \(c\) for every segment and every pose:
+Section 3.3 showed that the echo fades where the surface is tilted, and that no image filter can undo that. The pose can: for every
+sample point it tells how squarely the beam hits the predicted surface. So each sample point is counted by how bright we
+<em>expect</em> the bone to be there. The map decides what value is read; the weight decides how much that value counts.
+</p>
+
+<h3>6.1 The incidence \(c\)</h3>
+<p>
+For a sample point on mesh face \(f\), with outward unit normal \(\mathbf{n}_f\) at the candidate pose, and the image depth axis
+\(\mathbf{e}_y\) (the beam direction):
+</p>
+\[
+  c = \mathbf{n}_f \cdot (-\mathbf{e}_y) = \cos\theta .
+\]
+<p>
+\(c = 1\) means the surface faces the probe squarely. Nothing new has to be computed: the current intensity cost already needs the
+normals to decide which parts of the cut face the probe, and computes \(c\) for every segment and every pose:
 </p>
 <ol>
   <li><code>meshPlaneIntersectionPixels</code> cuts the mesh with the plane and records which face each segment came from.</li>
   <li><code>selectProbeFacingIntersectionSegments</code> computes each face's outward normal (cross product of two triangle edges,
-    normalized, flipped as a whole if most of the area points toward the mesh centre) and the score
-    <code>segmentFacingScore = dot(faceNormal, -plane.ey)</code>. That score is \(c\). Segments with \(c \ge \cos(30^\circ)\) are kept.</li>
-  <li><code>computeProbeFacingPixelsForPose</code> stores <code>segmentFacingScore</code> and <code>probeFacingSegmentMask</code> per plane,
-    so \(c\) of the kept segments is <code>segmentFacingScore(probeFacingSegmentMask)</code>, in the same order as the segments the cost
-    samples.</li>
+    normalized, flipped as a whole if most of the area points toward the mesh centre) and
+    <code>segmentFacingScore = dot(faceNormal, -plane.ey)</code>. That is \(c\).</li>
+  <li><code>computeProbeFacingPixelsForPose</code> stores it per plane, so \(c\) of the kept segments is
+    <code>segmentFacingScore(probeFacingSegmentMask)</code>, in the same order as the segments the cost samples.</li>
 </ol>
 <p>
 A segment lies on one flat triangle, so every sample point on it gets that segment's \(c\). The normals come from the intensity cost's
-own geometry step, not from the P-IMLOP model, so the term stays independent of P-IMLOP. Because \(c\) is already computed for every pose,
-the weighting only adds \(c^n\) and a weighted mean.
+own geometry step, not from the P-IMLOP model, so the term stays independent of P-IMLOP.
 </p>
 
 <h3>6.2 Weight and weighted mean</h3>
 <p>
-The weight of sample point \(m\) in plane \(i\) is
+The weight of sample point \(m\) in plane \(i\), and the evidence of plane \(i\), are
 </p>
 \[
-  w_{im} = c_{im}^{\,n}.
-\]
-<p>
-The exponent \(n\) sets how strict the weighting is; \(n = 0\) gives every point weight 1. Each plane's evidence becomes a weighted
-mean of the map along its predicted lines:
-</p>
-\[
+  w_{im} = c_{im}^{\,n},
+  \qquad
   E_i = \frac{\sum_{m=1}^{M_i} w_{im}\, \hat B_i(\mathbf{s}_{im})}{\sum_{m=1}^{M_i} w_{im}} .
 \]
 <p>
-Dividing by \(\sum_m w_{im}\) keeps each plane's evidence in [0, 1], and stops the optimizer from lowering the cost just by turning the
-bone so that fewer points carry weight. It also cancels the overall size of the weights, so turning the bone to make all points face
-the probe more squarely does not by itself change the cost (section 6.6). With \(n = 0\), \(E_i\) is the plain mean.
+With \(n = 0\) every weight is 1 and \(E_i\) is the plain mean. Dividing by the sum of the weights, rather than by the number of
+points, matters:
+</p>
+<ul>
+  <li>it keeps each plane's evidence in [0, 1];</li>
+  <li>it cancels the overall size of the weights, so the optimizer cannot lower the cost just by turning the bone so that more (or
+    fewer) points face the probe; only lining up with the echo helps. Dividing by the number of points would tie the evidence to the
+    geometry instead (section 8.4).</li>
+</ul>
+<p>
+Every plane counts equally in the mean over planes, as in today's term. A plane that sees the bone only at grazing angles still gets
+full say; on m05 that happens in 1 of 25 planes, which is too rare to justify a pose-dependent plane weight that the optimizer could
+game (section 8.4).
 </p>
 
-<h3>6.3 Hard and soft versions of one idea</h3>
+<h3>6.3 Relation to the probe-facing filter</h3>
 <p>
-Today's facing filter (<code>normalFacingToleranceDeg</code> = 30°) is the hard version of the same idea: weight 1 inside the tolerance,
-0 outside. The incidence weight is the soft version: inside the tolerance, the weight falls smoothly with the angle. Both act on the same
-score \(c\), so their effects overlap. Decided (O3a, section 6.5): keep the 30° cut and let a steep weight do the work.
+Today's facing filter (<code>normalFacingToleranceDeg</code> = 30°) is the hard version of the same idea: a segment is kept if
+\(\theta \le 30^\circ\) and dropped otherwise. The incidence weight is the soft version: inside the 30°, the weight falls smoothly with
+the angle. The filter stays at 30° as a safety limit; it is a setting shared by every cost model, and with a steep weight the points
+near 30° count little anyway (\(c^{14} \approx 0.13\) at 30°).
 </p>
 
 <h3>6.4 Try it</h3>
 <p>
-A synthetic cross-section of a curved bone, with the probe at the top and the beam straight down. The echo brightness falls with the
-tilt as \(c^m\). Shift the predicted line with the pose error and compare the plain and the weighted cost.
+A synthetic cross-section of a curved bone, with the probe at the top. The echo brightness falls with tilt as \(c^m\). Shift the
+predicted line with the pose error and compare the plain and the weighted cost.
 </p>
 <div class="demo" id="incDemo">
   <div class="demo-grid">
@@ -983,295 +826,271 @@ tilt as \(c^m\). Shift the predicted line with the pose error and compare the pl
   </div>
 </div>
 <p>
-Things to try: with \(n = 0\) the two costs are equal. With \(n \approx 4\) the weighted cost at the correct pose is lower and its dip is
-deeper. With \(m = 0\) (the echo does not fade with tilt) the weighting gains almost nothing: it only helps when the dimness really comes
-from the angle. The demo also ignores the 30° facing filter, so that the effect of the weight alone is visible. Our m05 images fade
-much faster than \(m = 4\) (section 6.5): try \(m \approx 14\) with \(n = 0\), 14 and 24, the three sweep values (section 6.7).
+Things to try: with \(n = 0\) the two costs are equal. With \(m = 0\) (the echo does not fade with tilt) the weighting gains almost
+nothing: it only helps when the dimness really comes from the angle. Our echo fades fast, like \(m \approx 14\) (section 8.3): try that
+with \(n = 0\), 14 and 24, the three values of the sweep. The demo ignores the 30° filter, so that the weight alone is visible.
 </p>
 
-<h3 id="incidenceMeasured">6.5 How fast our echo fades: measured on m05</h3>
+<h3>6.5 How steep the weight is</h3>
 <p>
-How steep the weight must be depends on how fast the bone echo fades as the surface tilts. This was measured on the m05 images
-(<code>validSnapshots_20261130_124456.mat</code>) at the marker-based bone pose, without segmentation or coarse registration
-(<code>measureBrightnessVsIncidence.m</code> in the term folder):
+The exponent \(n\) must match how fast our echo fades. On m05 the echo is half as bright at a tilt of about 17 – 19°, which a power of
+\(c\) matches at \(n \approx 12\) – 16 (section 8.3). A steeper weight deepens the cost's dip around the right pose without moving
+it, but the steeper it gets, the more each plane leans on its few most square points (section 8.5). The shape stays \(c^n\) (a smooth
+step in angle behaved the same and needs two settings), and \(n\) is a hyperparameter swept over
+<strong>\(\{0, 14, 24\}\), default 14</strong>: 0 is "off", 14 matches the measured fade, 24 is the steep end.
 </p>
-<ul>
-  <li>Every predicted surface point facing the probe, with the tolerance opened to 89° so the fade beyond 30° shows. Per image column
-    only the shallowest predicted surface counts, since the beam does not reach surfaces behind the bone.</li>
-  <li>Brightness: the brightest pixel within ±3 mm along the column, minus the image median. The window absorbs the known 0.6 – 1.6 mm
-    offset between echo and predicted surface.</li>
-  <li>Points binned by the angle \(\theta = \arccos c\); median per bin, relative to the 0 – 5° bin. Femur 2634, tibia 3721 points.</li>
-</ul>
-<figure>
-  <img src="figures/brightnessVsIncidence_m05.png" alt="Two scatter plots, femur and tibia, of echo brightness against the angle between surface normal and beam. The binned median stays near 254 up to 15 degrees, then drops steeply to near zero by 25 degrees, well inside the 30 degree cut.">
-  <figcaption>Figure 6. Echo brightness against the angle between surface normal and beam, m05, marker-based pose. Grey: one point per
-    sample; black: median per 5° bin; red: the 30° facing cut.</figcaption>
-</figure>
-<div class="table-wrap"><table>
-  <tr><th>\(\theta\)</th><th>Femur</th><th>Tibia</th></tr>
-  <tr><td>0 – 15°</td><td>0.88 – 1.00 (saturated)</td><td>1.00 (saturated)</td></tr>
-  <tr><td>15 – 20°</td><td>0.40</td><td>0.60</td></tr>
-  <tr><td>20 – 25°</td><td>0.07</td><td>0.26</td></tr>
-  <tr><td>25 – 30°</td><td>0.00</td><td>0.09</td></tr>
-  <tr><td>beyond 30°</td><td>0.0 – 0.24 (few points, noisy)</td><td>≤ 0.11</td></tr>
-</table></div>
-<p>
-The echo half-fades at \(\theta_{1/2} \approx 17°\) (femur) and \(19°\) (tibia). Choosing \(n\) so that the weight halves there,
-</p>
-\[
-  (\cos\theta_{1/2})^{\,n} = \tfrac12 \quad\Longrightarrow\quad n = \frac{\ln 0.5}{\ln \cos\theta_{1/2}} \approx 16 \text{ (femur)}, \;\; 12 \text{ (tibia)}.
-\]
-<ul>
-  <li>The earlier candidates 0, 2, 4 are far too gentle: \(n = 4\) still gives weight 0.56 at 30°, where the echo is already gone.</li>
-  <li>The 20 – 30° band, about a quarter to a third of the points the 30° cut keeps, reads close to background even at the marker-based
-    pose. That is the drag on the plain mean the weighting is meant to remove.</li>
-  <li>The fade is a cliff, not a slope: saturated up to about 15°, nearly gone by 25°. A power of \(c\) falls from 0° on, so with
-    \(n \approx 14\) it gives about 0.8 at 10° and 0.6 at 15°, where the echo is still fully bright. It still fits much better than
-    \(n = 4\).</li>
-</ul>
-<div class="callout">
-  <div class="callout-title">Decided (O3a, 2026-12-04): keep the 30° cut, let a steep weight do the work</div>
-  With \(n = 14\) the weight at 30° is already about 0.13, so loosening the cut would add little. The tolerance
-  <code>normalFacingToleranceDeg</code> is also one shared setting in every config template, so changing it would also change
-  <code>intensityLine</code> and the other models. Only \(n\) is swept, not the tolerance.<br>
-  The values of \(n\) (O3c) are decided in section 6.7.
-</div>
-<div class="callout warn">
-  <div class="callout-title">Caveats</div>
-  The display clips near 255, so the true fade inside 0 – 15° is hidden and \(\theta_{1/2}\) is placed slightly late. Some femur
-  readings beyond 30° come from other bright structures inside the ±3 mm window. One session (m05), static pose mode.
-</div>
-
-<h3 id="grazingPlanes">6.6 Planes that see the bone only at grazing angles</h3>
-<p>
-The weighted mean of section 6.2 divides by \(\sum_m w_{im}\), which cancels the size of the weights. A plane whose kept points all lie
-at 20 – 30° (weights about 0.13 – 0.4 for \(n = 14\)) therefore still gets full say in the mean over planes, although section 6.5 shows
-that those angles read close to background. Three ways to handle such planes were compared:
-</p>
-<div class="table-wrap"><table>
-  <tr><th>Option</th><th>Plane evidence and cost</th><th>Verdict</th></tr>
-  <tr><td>1. Weighted mean, every plane counts equally</td><td>\(E_i = \dfrac{\sum_m w_{im}\,\hat B_i}{\sum_m w_{im}}\)</td><td>Kept</td></tr>
-  <tr><td>2. Weight each plane by its mean weight \(\bar w_i\)</td><td>\(C = 1 - \dfrac{\sum_i \bar w_i E_i}{\sum_i \bar w_i}\)</td><td>Rejected: the optimizer can turn badly matching planes grazing so they drop out</td></tr>
-  <tr><td>3. Divide by the number of points \(M_i\)</td><td>\(E_i = \dfrac{1}{M_i}\sum_m w_{im}\,\hat B_i\)</td><td>Rejected: ties the evidence to geometry (see below)</td></tr>
-</table></div>
-<p>
-Check on m05 (<code>checkGrazingOnlyPlanes.m</code>): all 25 planes at the marker-based pose, the real 30° cut, \(n = 14\), and as a
-stand-in for \(\hat B\) the brightest pixel within ±3 mm along the column, rescaled from \(b\) to \(p\).
-</p>
-<ul>
-  <li><strong>Grazing-only planes are rare.</strong> Only 1 of 25 has no point under 15°, and it holds just 7 points (about 0.7 mm of
-    line). All other planes have 31 – 95% of their points under 15°.</li>
-  <li><strong>Option 3 follows geometry, not the image.</strong> Rank correlation of the plane evidence with the plane's mean weight
-    \(\bar w_i\): 0.66 for the plain mean, 0.48 for option 1, 0.82 for option 3. With a steep weight (\(c^{14}\) is 0.62 at 15° and 0.81
-    at 10°), option 3 would let the optimizer lower the cost by turning the bone so that more points face the probe, wherever
-    \(\hat B\) is not zero, without lining up better with the echo. Option 1 cancels the overall size of the weights, so this pull does
-    not exist.</li>
-  <li><strong>The weighting helps at the marker pose.</strong> In most planes the weighted evidence is higher than the plain mean, for
-    example about 0.54 → 0.72 in the <code>tibia_lateral</code> planes.</li>
-</ul>
-<div class="callout">
-  <div class="callout-title">Decided (O3b, 2026-12-04): keep the weighted mean, every plane counting equally</div>
-  It leaves a rare, small problem in place and avoids a real bias. Caveats: the echo stand-in is not \(\hat B\), the marker pose is
-  about 1 mm off the echo, one session only, and the bias of option 3 is reasoned from these numbers, not yet shown on a cost slice.
-  A separate, older issue: a plane with a very short visible line gets the same say as one with a 40 mm line, as in
-  <code>cost_intensityLine</code>. A minimum line length per plane could be added later if it matters.
-</div>
-
-<h3 id="weightSteepness">6.7 How steep the weight should be</h3>
-<p>
-Section 6.5 gives \(n \approx 12\) – 16 from the fade curve, but it also shows that the fade is a cliff, while \(c^n\) is a slope that
-already falls at 0°. Two questions follow: which values of \(n\) to sweep, and whether another shape would be better. Both were checked
-on the cost itself (<code>compareIncidenceWeightShapes.m</code>): cost slices on m05 around the marker-based pose, both bones, all six
-optimizer axes over ±4 mm / ±4° (12 slices). The map is a stand-in for \(\hat B\): \(R\) with an assumed \(h = 1\) mm, then reach with
-\(\sigma_r = 1.5\) mm and the rescale, without \(S\). For each shape the table gives the dip (mean cost at the slice ends minus the lowest
-cost) and the effective share of points that still count in a plane,
-</p>
-\[
-  \frac{\left(\sum_m w_{im}\right)^2}{M_i \sum_m w_{im}^2}.
-\]
-<div class="table-wrap"><table>
-  <tr><th>Shape</th><th>Dip relative to \(n = 0\)</th><th>Effective points, median / worst plane</th></tr>
-  <tr><td>\(n = 0\)</td><td>1.00</td><td>100% / 100%</td></tr>
-  <tr><td>\(n = 6\)</td><td>1.09</td><td>98% / 93%</td></tr>
-  <tr><td>\(n = 14\)</td><td>1.18</td><td>93% / 75%</td></tr>
-  <tr><td>\(n = 24\)</td><td>1.27</td><td>87% / 57%</td></tr>
-  <tr><td>\(n = 40\)</td><td>1.37</td><td>74% / 43%</td></tr>
-  <tr><td>\(n = 60\)</td><td>1.46</td><td>60% / 33%</td></tr>
-  <tr><td>Smooth step in angle, half at 18°, width 2°</td><td>1.28</td><td>85% / 52%</td></tr>
-</table></div>
-<ul>
-  <li><strong>The weight deepens the valley but does not move it.</strong> In every slice the lowest cost sits at the same offset for all
-    shapes.</li>
-  <li><strong>There is no natural stopping point.</strong> The dip keeps growing up to \(n = 60\). The price is fewer points that really
-    count: beyond about \(n = 24\) the worst plane leans on less than half of its line. The dip cannot show what that costs (more
-    sensitivity to a few bright or dark pixels); a sweep across seeds can.</li>
-  <li><strong>\(n = 6\) is close to off</strong> (+9%), so it is not worth a sweep value.</li>
-  <li><strong>The smooth step gives nothing extra.</strong> It behaves like \(n = 24\) but needs two settings instead of one.</li>
-</ul>
-<div class="callout">
-  <div class="callout-title">Decided (O3c, 2026-12-04): keep \(w = c^n\), sweep \(n \in \{0, 14, 24\}\), default 14</div>
-  0 is the "off" reference; 14 matches the measured fade and keeps at least 75% of the points in every plane; 24 is the steep end before
-  planes start to rely on a few points, and it equals the smooth step, so a win for 24 needs no step trial. Caveats: the map is a
-  stand-in (no \(S\), \(h\) assumed), the marker pose is about 1 mm off the echo, one session only. A deeper dip means the term changes
-  more during a run, which helps the balance with P-IMLOP; it is not proof of better accuracy.
-</div>
 
 <!-- ============================================================ -->
-<h2 id="cost">7. Final cost and integration</h2>
+<h2 id="cost">7. Putting it together</h2>
 
 <h3>7.1 The cost</h3>
-<p>
-Putting the two parts together, the new term reads the map \(\hat B_i\) at the same sample points as the current term and takes the
-incidence-weighted mean per plane:
-</p>
 \[
   C_{B} = 1 - \frac{1}{N_{\text{planes}}} \sum_{i=1}^{N_{\text{planes}}}
   \frac{\sum_{m=1}^{M_i} w_{im}\, \hat B_i(\mathbf{s}_{im})}{\sum_{m=1}^{M_i} w_{im}},
   \qquad w_{im} = c_{im}^{\,n}.
 \]
 <ul>
-  <li>A plane without visible bone counts as 0 evidence, as today. Every plane counts equally, whatever the length of its lines.</li>
-  <li>With \(n = 0\) the inner fraction is the plain mean. With \(n = 0\) and \(\hat B_i\) replaced by \(\tilde I_i / 255\), \(C_B\) is
-    exactly the current term \(I\) of section 1.1, which makes step-by-step comparisons easy.</li>
-  <li>\(\hat B_i\) is read with <code>interp2</code> exactly as <code>cost_intensityLine</code> reads the blurred image (same
-    mm-to-pixel conversion and edge clamping).</li>
+  <li>Same sample points as today: every 0.1 mm along the probe-facing intersection lines. \(\hat B_i\) is read with
+    <code>interp2</code> exactly as <code>cost_intensityLine</code> reads its blurred image (same mm-to-pixel conversion and edge
+    clamping).</li>
+  <li>A plane without visible bone counts as 0 evidence; every plane counts equally.</li>
+  <li>With \(n = 0\) and \(\hat B_i\) replaced by \(\tilde I_i / 255\), \(C_B\) is exactly today's term \(I\) (section 1.1), which makes
+    step-by-step comparisons easy.</li>
+  <li>Nothing else in the optimizer changes, and no segmentation output is read.</li>
 </ul>
+
+<h3 id="settings">7.2 Settings</h3>
+<div class="table-wrap"><table>
+  <tr><th>Setting</th><th>Kind</th><th>Value</th><th>Section</th></tr>
+  <tr><td>Background \(b\), echo peak \(p\)</td><td>computed per image</td><td>median; 99.9th percentile</td><td>5.1</td></tr>
+  <tr><td>Tissue level \(t\)</td><td>computed per image</td><td>\(b + (p - b)\,h/L\)</td><td>5.2</td></tr>
+  <tr><td>Echo thickness \(h\) (<code>boneEchoThicknessMm</code>)</td><td>fixed, measured per probe setting</td><td>0.4 mm</td><td>5.1, 8.1</td></tr>
+  <tr><td>Gap \(g\) (<code>belowGapMm</code>)</td><td>hyperparameter</td><td>sweep, starting at 3 mm</td><td>5.2, 8.2</td></tr>
+  <tr><td>Window length \(L\) (<code>belowWindowMm</code>)</td><td>hyperparameter</td><td>sweep, starting at 6 mm</td><td>5.2</td></tr>
+  <tr><td>Minimum window \(L_{\min}\) (<code>belowWindowMinMm</code>)</td><td>fixed</td><td>3 mm</td><td>5.2</td></tr>
+  <tr><td>Reach width \(\sigma_r\) (<code>reachSigmaMm</code>)</td><td>hyperparameter</td><td>sweep; 0 = off; 1.5 mm used in the checks</td><td>5.4</td></tr>
+  <tr><td>Weight exponent \(n\) (<code>incidenceWeightExponent</code>)</td><td>hyperparameter</td><td>sweep \(\{0, 14, 24\}\), default 14; 0 = off</td><td>6.5, 8.5</td></tr>
+  <tr><td>Facing filter <code>normalFacingToleranceDeg</code></td><td>existing, shared by all models</td><td>30°, not swept</td><td>6.3</td></tr>
+</table></div>
 <p>
-Nothing else in the optimizer changes: same pose vector, same sampling, same planes. No segmentation output is read.
+Config names follow the existing <code>fixedParameters</code> / <code>hyperparameters</code> split. The interactive demos use thicker
+echoes (\(h = 2.4\) mm, \(L = 6.4\) mm) only to make the effects visible.
 </p>
 
-<h3>7.2 Where the code goes</h3>
+<h3>7.3 Where the code goes</h3>
 <div class="table-wrap"><table>
   <tr><th>Piece</th><th>Location</th><th>When it runs</th></tr>
   <tr><td>Map \(R\), \(S\), \(B\), \(\hat B\)</td><td>New function in <code>functions/bonePoseOptimization/inputPreparation/</code>, called from
     <code>prepareBonePoseOptimizationInputs.m</code> next to
-    <a href="../../../functions/bonePoseOptimization/inputPreparation/smoothUltrasoundImages.m"><code>smoothUltrasoundImages.m</code></a>;
-    only \(\hat B\) is stored, as <code>data.extra.intensityBoneLikelihood.maps</code>: one <code>single</code> map per plane (about
-    1.6 MB per image). \(R\) and \(S\) are not stored; demos and checks recompute them with the same map function. Built only when the
-    config uses this model</td><td>Once per image (per hyperparameter combination)</td></tr>
+    <a href="../../../functions/bonePoseOptimization/inputPreparation/smoothUltrasoundImages.m"><code>smoothUltrasoundImages.m</code></a>,
+    only when the config uses this model. Only \(\hat B\) is stored, as <code>data.extra.intensityBoneLikelihood.maps</code>: one
+    <code>single</code> map per plane (about 1.6 MB per image). Demos and checks recompute \(R\) and \(S\) with the same
+    function.</td><td>Once per image (per hyperparameter combination)</td></tr>
   <tr><td>Depth Gaussian for \(\bar I\)</td><td>Reuse <code>blurWithGaussian</code> (now a local function inside <code>smoothUltrasoundImages.m</code>)</td><td>Once per image</td></tr>
-  <tr><td>Sampling, incidence weight, cost</td><td>New evaluator <code>cost_intensityBoneLikelihood.m</code> in <code>functions/bonePoseOptimization/costModels/</code>, reusing the sampling of
-    <code>cost_intensityLine.m</code>; \(c\) taken from <code>poseEvaluation</code>. No change to <code>functions/2D3Dintersection/</code></td><td>Every cost evaluation</td></tr>
-  <tr><td>Validator, registration, config templates, tests</td><td>Next to the evaluator, as for every cost model:
-    <code>validate_cost_intensityBoneLikelihood.m</code>, a <code>case 'intensityBoneLikelihood'</code> in
-    <code>getBonePoseCostDefinition.m</code>, <code>config/optconfig_*_intensityBoneLikelihood.json</code>,
+  <tr><td>Sampling, incidence weight, cost</td><td>New evaluator <code>cost_intensityBoneLikelihood.m</code> in
+    <code>functions/bonePoseOptimization/costModels/</code>, reusing the sampling of <code>cost_intensityLine.m</code>; \(c\) from
+    <code>poseEvaluation</code>. No change to <code>functions/2D3Dintersection/</code></td><td>Every cost evaluation</td></tr>
+  <tr><td>Validator, registration, configs, tests</td><td><code>validate_cost_intensityBoneLikelihood.m</code>, a
+    <code>case 'intensityBoneLikelihood'</code> in <code>getBonePoseCostDefinition.m</code>,
+    <code>config/optconfig_*_intensityBoneLikelihood.json</code>,
     <code>testBonePoseCostIntensityBoneLikelihood.m</code></td><td>–</td></tr>
 </table></div>
 <p>
-Proposed file and config names are in <a href="notes.md"><code>notes.md</code></a> (section "Where the code goes").
+More detail in <a href="notes.md"><code>notes.md</code></a>, "Where the code goes".
 </p>
 
-<h3>7.3 Model name, and combining with P-IMLOP</h3>
-<div class="callout">
-  <div class="callout-title">Decided (O4, 2026-12-04): a stand-alone cost model named <code>intensityBoneLikelihood</code></div>
-  The <code>intensity</code> prefix groups it with <code>intensityLine</code> and says that it reads only the image. It is a new model
-  next to <code>intensityLine</code>, not a change to it, so the two can be compared on the same data. There is no combined model with
-  P-IMLOP for now. The name "bone-likelihood map" in this document names the map, not the model.
-</div>
+<h3>7.4 Model name, and combining with P-IMLOP</h3>
 <p>
-If a combined model is wanted later, it follows the <code>intensityPIMLOP</code> pattern, \(C = w\, C_B + (1 - w)\, P\). Because
-\(\hat B\) uses the full 0 – 1 range and is high only near the bone, the term is expected to change much more during a run than the
-current 0.0017, so that the two terms would balance at a weight further from 1. This is an expectation, not a result: section 8 checks
-it.
+The term is a stand-alone cost model, <code>intensityBoneLikelihood</code>. The <code>intensity</code> prefix groups it with
+<code>intensityLine</code> and says that it reads only the image; it sits next to <code>intensityLine</code> rather than replacing it,
+so the two can be compared on the same data. ("Bone-likelihood map" in this document names the map, not the model.)
 </p>
-
-<h3 id="settings">7.4 Settings</h3>
-<div class="table-wrap"><table>
-  <tr><th>Setting</th><th>Set per</th><th>How to choose it</th><th>Demo value</th></tr>
-  <tr><td>Background \(b\)</td><td>image</td><td>Median of the image; most pixels are empty background.</td><td>16</td></tr>
-  <tr><td>Echo peak \(p\)</td><td>image</td><td>A high percentile, e.g. the 99.9th. Our echoes clip at about 235.</td><td>235</td></tr>
-  <tr><td>Tissue level \(t\)</td><td>image</td><td>Computed: \(t = b + (p - b)\,h/L\), the window mean with one full echo below (section 5.2, O1). No setting of its own.</td><td>≈ 98</td></tr>
-  <tr><td>Echo thickness \(h\) (sets \(\sigma_d\))</td><td>probe and scanner setting</td><td>Fixed parameter: 0.4 mm, measured on m05 (section 5.1, O5). Not swept.</td><td>2.4 mm (\(\sigma_d \approx 0.96\) mm), an illustration</td></tr>
-  <tr><td>Gap \(g\)</td><td>dataset</td><td>Just larger than the bone band plus trailing echoes, \(\tau\). Start at 3 mm (m05: trailing echoes under 24% of bone echoes; section 5.2).</td><td>0.8 – 4 mm</td></tr>
-  <tr><td>Window length \(L\)</td><td>dataset</td><td>Long enough to average out speckle; short enough to stop above the reverberation line, which appears about one bone depth further down (≈ 20 mm in the tibia images). A hyperparameter; its sweep starts at 6 mm.</td><td>6.4 mm (8 demo rows)</td></tr>
-  <tr><td>Minimum window \(L_{\min}\)</td><td>dataset</td><td>A few speckle sizes.</td><td>3 mm</td></tr>
-  <tr><td>Reach width \(\sigma_r\)</td><td>dataset</td><td>Width of the blur before the rescale (section 5.4). 0 turns reach off. A hyperparameter, chosen by sweep.</td><td>–</td></tr>
-  <tr><td>Incidence weight exponent \(n\)</td><td>dataset</td><td>0 turns the weighting off. Sweep 0, 14, 24; default 14 (section 6.7, O3c).</td><td>4</td></tr>
-</table></div>
 <p>
-\(b\) and \(p\) are measured automatically from each image and \(t\) follows from them, so nothing is tuned by hand per image.
+There is no combined model with P-IMLOP for now. If one is made later, it follows the <code>intensityPIMLOP</code> pattern,
+\(C = w\, C_B + (1 - w)\, P\). Because \(\hat B\) uses the full 0 – 1 range and is high only near the bone, the new term should change
+much more during a run than today's 0.0017, so the two terms would balance at a weight further from 1. That is an expectation, not a
+result yet.
 </p>
 
 <!-- ============================================================ -->
-<h2 id="validation">8. Validation plan</h2>
+<h2 id="evidence">8. Evidence from our data</h2>
 <p>
-The ground truth is not accurate enough yet to judge the method by pose error, so the first checks need no ground truth. They run in
-this order; each one can stop or change the design before the next.
+Several design choices were checked on the m05 recordings (<code>validSnapshots_20261130_124456.mat</code>, femur and tibia, 25
+planes) before any implementation. All checks share the same setup:
+</p>
+<ul>
+  <li>The bone pose comes from the bone-pin markers, not from the optimizer, so the predicted bone lines are known. No segmentation and no
+    coarse registration are used.</li>
+  <li>Each check uses a <em>stand-in</em> for parts of the method that do not exist yet in code (for example single column profiles,
+    or a map without \(S\)). The scripts live next to this document.</li>
+  <li>Shared caveats: one session; the marker pose sits about 1 mm off the echo, so echo positions are searched within ±3 mm of the
+    prediction.</li>
+</ul>
+
+<h3 id="evThickness">8.1 How thick is the bone echo?</h3>
+<p>
+<code>measureBoneEchoThickness.m</code>: in each image column, find the echo peak within ±3 mm of the predicted surface and measure
+the depth range where the brightness is above half height (halfway between background and peak), on the stored image. Only places
+where the surface faces the beam within 10° count, because a sloped surface looks thicker along the column.
+</p>
+<div class="table-wrap"><table>
+  <tr><th></th><th>Points</th><th>Median width at half height</th><th>IQR</th></tr>
+  <tr><td>Femur</td><td>875</td><td>0.40 mm</td><td>0.29 – 0.51 mm</td></tr>
+  <tr><td>Tibia</td><td>1288</td><td>0.45 mm</td><td>0.36 – 0.52 mm</td></tr>
+  <tr><td>All</td><td>2163</td><td>0.43 mm</td><td>0.33 – 0.52 mm</td></tr>
+</table></div>
+<ul>
+  <li>Femur and tibia differ by less than their spread, so one value serves both; rounded, <strong>\(h = 0.4\) mm</strong>. The width
+    does not grow with tilt over 0 – 30°.</li>
+  <li>Saturation widens the measurement: clipped echoes 0.47 mm, unclipped 0.30 mm.</li>
+  <li><strong>Bone is not thicker than other bright lines of the same brightness.</strong> Bright lines at least 3 mm above the bone
+    measure 0.27 mm against 0.42 mm for bone overall, but at matched peak brightness the widths are the same (for example 0.28 against
+    0.27 mm at peaks of 100 – 150). Bone only looks thicker because it saturates (56 % of bone echoes clipped, 0 % of the other lines).</li>
+</ul>
+
+<h3 id="evBelow">8.2 Does \(S\) separate bone from other bright lines?</h3>
+<p>
+Same script and columns: \(S\) computed from the column profile below each bone echo and below each bright line above it, with
+\(h = 0.4\) mm, \(L = 6\) mm and the tissue-level rule.
+</p>
+<div class="table-wrap"><table>
+  <tr><th>Gap \(g\)</th><th>Bone: median \(S\) (share above 0.5)</th><th>Other lines: median \(S\) (share above 0.5)</th></tr>
+  <tr><td>1 mm</td><td>0.77 (83 %)</td><td>0.00 (11 %)</td></tr>
+  <tr><td>3 mm</td><td>0.99 (100 %)</td><td>0.00 (9 %)</td></tr>
+</table></div>
+<p>
+\(S\) separates them clearly, and a 3 mm gap is better than 1 mm because 24 % of bone echoes have a trailing echo above half height
+within 3 mm below them. Caveat: column profiles, not the full map read by the cost.
 </p>
 
-<h3>8.1 Unit tests on synthetic images</h3>
+<h3 id="evFade">8.3 How fast does the echo fade with tilt?</h3>
 <p>
-Synthetic images with known answers, so the tests need no ground truth (full list in <code>notes.md</code>, Test plan):
+<code>measureBrightnessVsIncidence.m</code>: for every predicted surface point facing the probe (here with the filter opened to 89°
+so the fade beyond 30° shows; per column only the shallowest surface, since the beam does not reach surfaces behind the bone), take
+the brightest pixel within ±3 mm minus the image median, and group the points by the angle \(\theta\) (femur 2634, tibia 3721 points).
+</p>
+<figure>
+  <img src="figures/brightnessVsIncidence_m05.png" alt="Two scatter plots, femur and tibia, of echo brightness against the angle between surface normal and beam. The binned median stays near 254 up to 15 degrees, then drops steeply to near zero by 25 degrees, well inside the 30 degree cut.">
+  <figcaption>Figure 5. Echo brightness against the angle between surface normal and beam, m05, marker-based pose. Grey: one point per
+    sample; black: median per 5° bin; red: the 30° facing filter.</figcaption>
+</figure>
+<div class="table-wrap"><table>
+  <tr><th>\(\theta\)</th><th>Femur (relative to 0 – 5°)</th><th>Tibia</th></tr>
+  <tr><td>0 – 15°</td><td>0.88 – 1.00 (saturated)</td><td>1.00 (saturated)</td></tr>
+  <tr><td>15 – 20°</td><td>0.40</td><td>0.60</td></tr>
+  <tr><td>20 – 25°</td><td>0.07</td><td>0.26</td></tr>
+  <tr><td>25 – 30°</td><td>0.00</td><td>0.09</td></tr>
+</table></div>
+<p>
+The echo half-fades at \(\theta_{1/2} \approx 17°\) (femur) and \(19°\) (tibia). A weight that halves there needs
+</p>
+\[
+  (\cos\theta_{1/2})^{\,n} = \tfrac12 \quad\Longrightarrow\quad n = \frac{\ln 0.5}{\ln \cos\theta_{1/2}} \approx 16 \text{ (femur)}, \;\; 12 \text{ (tibia)}.
+\]
+<p>
+The 20 – 30° band, a quarter to a third of the points the 30° filter keeps, reads close to background even at the marker pose: that
+is the drag on the plain mean the weight removes. The fade is a cliff rather than a slope, which a power of \(c\) only approximates
+(section 8.5). Caveats: saturation hides the true fade inside 0 – 15°; some femur readings beyond 30° come from other bright structures.
+</p>
+
+<h3 id="evGrazing">8.4 Planes that see the bone only at grazing angles</h3>
+<p>
+<code>checkGrazingOnlyPlanes.m</code>: all 25 planes at the marker pose, real 30° filter, \(n = 14\), with the brightest pixel within
+±3 mm (rescaled from \(b\) to \(p\)) standing in for \(\hat B\). Three ways to form the plane evidence were compared:
+</p>
+<div class="table-wrap"><table>
+  <tr><th>Option</th><th>Formula</th><th>Verdict</th></tr>
+  <tr><td>1. Weighted mean, every plane counts equally</td><td>\(E_i = \dfrac{\sum_m w_{im}\,\hat B_i}{\sum_m w_{im}}\)</td><td>Kept</td></tr>
+  <tr><td>2. Weight each plane by its mean weight \(\bar w_i\)</td><td>\(C = 1 - \dfrac{\sum_i \bar w_i E_i}{\sum_i \bar w_i}\)</td><td>Rejected: the optimizer could turn badly matching planes grazing so they drop out</td></tr>
+  <tr><td>3. Divide by the number of points</td><td>\(E_i = \dfrac{1}{M_i}\sum_m w_{im}\,\hat B_i\)</td><td>Rejected: ties the evidence to geometry</td></tr>
+</table></div>
+<ul>
+  <li>Grazing-only planes are rare: 1 of 25 has no point under 15°, and it holds only 7 points. All other planes have 31 – 95 % of their
+    points under 15°.</li>
+  <li>Rank correlation of plane evidence with the plane's mean weight: 0.66 for the plain mean, 0.48 for option 1, 0.82 for option 3.
+    Under option 3, how squarely the bone faces the probe would decide the evidence more than the image does.</li>
+  <li>The weighting raises the evidence at the marker pose in most planes, for example from about 0.54 to 0.72 in the
+    <code>tibia_lateral</code> planes.</li>
+</ul>
+<p>
+A separate, older issue stays open: a plane with a very short visible line gets the same say as one with a 40 mm line, as in today's
+term. A minimum line length per plane could be added if it turns out to matter.
+</p>
+
+<h3 id="evSteepness">8.5 How steep should the weight be?</h3>
+<p>
+<code>compareIncidenceWeightShapes.m</code>: cost slices around the marker pose, both bones, all six optimizer axes over ±4 mm / ±4°
+(12 slices), with a stand-in map (\(R\) with \(h = 1\) mm, reach with \(\sigma_r = 1.5\) mm, no \(S\)). For each shape: the dip (mean
+cost at the slice ends minus the lowest cost) and the share of points that still effectively count in a plane,
+\(\left(\sum_m w_{im}\right)^2 / \bigl(M_i \sum_m w_{im}^2\bigr)\).
+</p>
+<div class="table-wrap"><table>
+  <tr><th>Shape</th><th>Dip relative to \(n = 0\)</th><th>Effective points, median / worst plane</th></tr>
+  <tr><td>\(n = 0\)</td><td>1.00</td><td>100 % / 100 %</td></tr>
+  <tr><td>\(n = 6\)</td><td>1.09</td><td>98 % / 93 %</td></tr>
+  <tr><td>\(n = 14\)</td><td>1.18</td><td>93 % / 75 %</td></tr>
+  <tr><td>\(n = 24\)</td><td>1.27</td><td>87 % / 57 %</td></tr>
+  <tr><td>\(n = 40\)</td><td>1.37</td><td>74 % / 43 %</td></tr>
+  <tr><td>\(n = 60\)</td><td>1.46</td><td>60 % / 33 %</td></tr>
+  <tr><td>Smooth step in angle, half at 18°, width 2°</td><td>1.28</td><td>85 % / 52 %</td></tr>
+</table></div>
+<ul>
+  <li>The weight deepens the dip but never moves the lowest point of a slice.</li>
+  <li>There is no natural stopping point: the dip keeps growing, while beyond \(n \approx 24\) the worst plane leans on less than half of
+    its line. Whether that extra sensitivity hurts, only a sweep across seeds can show.</li>
+  <li>\(n = 6\) is close to off (+9 %), and the smooth step behaves like \(n = 24\) with two settings instead of one.</li>
+</ul>
+<p>
+Hence the sweep \(\{0, 14, 24\}\) of section 6.5. With the measured \(h = 0.4\) mm instead of the stand-in 1 mm, the results should
+barely change, because the 1.5 mm reach blur dominates both. A deeper dip means the term changes more during a run, which helps the
+balance with P-IMLOP; it is not proof of better accuracy.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="validation">9. Validation plan</h2>
+<p>
+The ground truth is not yet accurate enough to judge the method by pose error, so the first checks need no ground truth. Each can stop
+or change the design before the next.
+</p>
+<div class="table-wrap"><table>
+  <tr><th>#</th><th>Check</th><th>Status</th></tr>
+  <tr><td>1</td><td><strong>Unit tests on synthetic images</strong> with known answers (list below)</td><td>To do, with the implementation</td></tr>
+  <tr><td>2</td><td><strong>Design checks on m05</strong>: echo thickness, \(S\) on column profiles, fade with tilt, grazing planes, weight steepness</td><td>Done (section 8)</td></tr>
+  <tr><td>3</td><td><strong>Full maps on real images</strong>: compute \(R\), \(S\), \(\hat B\) for femur and tibia and check by eye that the bone stays bright and layer lines fade</td><td>Next</td></tr>
+  <tr><td>4</td><td><strong>Cost slices around the start pose</strong> with the real cost: a clear dip, wider than a few millimetres and deeper than today's; helps choose \(\sigma_r\)</td><td>Next (done with a stand-in in 8.5)</td></tr>
+  <tr><td>5</td><td><strong>Change during a run</strong>: run the stand-alone model and compare how much it changes against today's 0.0017; if a combined model is made, repeat the balance analysis of section 1.2 (goal: equal contribution at a weight clearly below 0.99). The best poses of the intensity term alone and of P-IMLOP alone should lie close together.</td><td>Later</td></tr>
+</table></div>
+<p>
+Unit tests (full list in <code>notes.md</code>, Test plan):
 </p>
 <ul>
   <li>Exact values of \(R\), \(S\), \(B\) for a single column; a thin line peaks at \(R \approx \tau/h\), a thick band at \(R \approx 1\).</li>
-  <li>Layer line with a bone-like echo below versus bone band with background below: \(B\) of the bone is clearly higher. A window
-    holding exactly one echo of thickness \(h\) gives \(S = 0\) (tissue level).</li>
-  <li>Trailing echoes: a small gap lowers the bone's \(S\); \(g \ge \tau\) restores it. Bottom-edge rule as in section 5.2.</li>
+  <li>A layer line with an echo below versus a bone band with background below: \(B\) of the bone is clearly higher. A window holding
+    exactly one echo of thickness \(h\) gives \(S = 0\).</li>
+  <li>Trailing echoes: a small gap lowers the bone's \(S\); \(g \ge \tau\) restores it. The bottom-edge rule of section 5.2.</li>
   <li>The map function receives no segmentation fields; the cost runs on data without <code>boneSurfaceMeasurements</code>.</li>
   <li>With \(n = 0\) the cost equals the plain-mean cost exactly; on a curved bone whose echo fades with tilt, the weighted dip is deeper.</li>
   <li>The weight of each sample point equals the facing score of the segment it was placed on.</li>
 </ul>
 
-<h3>8.2 Maps on real images</h3>
-<p>
-Compute \(R\), \(S\) and \(B\) for the phantom femur and tibia images and check by eye that the bone stays bright and the layer lines
-fade. The echo thickness \(h\) (O5, section 5.1) and a first check of \(S\) along single column profiles (section 5.2) are already done
-on m05; the full maps are the next step.
-</p>
-
-<h3>8.3 Brightness against incidence</h3>
-<p>
-Along the predicted lines at the start pose, plot the image brightness against \(c\). If the brightness clearly falls with \(c\), the
-weighting has something to correct, and the slope suggests \(n\) (O3c). If it does not, the dim stretches have another cause and
-\(n = 0\) is the honest choice. Done on m05 at the marker-based pose (section 6.5): the brightness clearly falls, with half-fade at
-about 17 – 19°. The sweep values of \(n\) were then chosen from cost slices (section 6.7).
-</p>
-
-<h3>8.4 Shape of the cost around the start pose</h3>
-<p>
-Move the pose along each of its six axes around the start pose and plot the current term and the new term. A useful term has a clear
-dip that is wider than a few millimetres (reach) and deeper than the current one. This check helps choose the reach width \(\sigma_r\) and
-the effect of \(n\).
-</p>
-
-<h3>8.5 Balance with P-IMLOP</h3>
-<p>
-Run a small sweep with the new term inside the combined model and repeat the analysis of section 1.1: how much each term changes during
-a run, and at which weight the two contribute equally. The method has met its goal when that weight is clearly below 0.99. A further sign
-is agreement: the best poses of the intensity term alone and the P-IMLOP term alone should lie close to each other, since both look at
-the same bone.
-</p>
-
 <!-- ============================================================ -->
-<h2 id="limits">9. Limitations and open points</h2>
-
-<h3>9.1 Limitations</h3>
+<h2 id="limits">10. Limitations</h2>
 <ul>
-  <li><strong>Not tested as a cost.</strong> The checks on m05 (sections 5.1, 5.2, 6.5 – 6.7) used stand-ins: column profiles, a map
-    without \(S\), the marker pose. The full maps and the cost itself have not been computed yet (section 8.2 is the next check).</li>
-  <li><strong>\(R\) does not tell bone from layer lines by thickness.</strong> On m05 the bone echo is about 0.4 mm thick and no thicker
-    than other bright lines of the same brightness (section 5.1), so \(R\) separates only by brightness and \(S\) does most of the
-    work.</li>
-  <li><strong>"Nothing below" is a weak difference in some images.</strong> In the tibia images the level 3 – 10 mm below the echo was
-    about 16 (background) in nearly every image, but the level above was only slightly higher (17 – 31). The three lateral tibia images
-    show texture both above and below (Appendix A).</li>
-  <li><strong>Trailing echoes</strong> under the bone (Figure 1) require a gap of a few millimetres, which weakens the clue for layer lines
-    with tissue only right under them.</li>
-  <li><strong>Not all dimness comes from the angle.</strong> Speckle or the phantom material can also make the echo uneven; the incidence
-    weight does not fix that part.</li>
-  <li><strong>Linear probe only</strong> (section 2.3).</li>
-  <li><strong>Phantom only.</strong> The knee phantom may differ from real tissue, for example in speed of sound and speckle level.</li>
+  <li><strong>Not tested as a cost yet.</strong> The m05 checks used stand-ins; the full maps and the cost itself still have to be
+    computed (section 9).</li>
+  <li><strong>Thickness does not help on our probe.</strong> The bone echo is about 0.4 mm and no thicker than other lines of the same
+    brightness, so \(R\) separates only by brightness and \(S\) does most of the work.</li>
+  <li><strong>"Nothing below" is weak in some images.</strong> A few September tibia images show texture both above and below the echo
+    (Appendix A), and the gap that steps over trailing echoes also hides tissue right under a layer line.</li>
+  <li><strong>Bright structures with nothing below</strong> that are not bone fool both filters; only the pose separates them.</li>
+  <li><strong>Not all dimness comes from the angle.</strong> Speckle or the phantom material can also make the echo uneven; the weight
+    does not fix that part.</li>
+  <li><strong>Linear probe only</strong> (section 2.3), <strong>phantom only</strong>: real tissue may differ, for example in speed of
+    sound and speckle level.</li>
 </ul>
 
-<h3>9.2 Open points</h3>
-<p>
-None. All design choices (O1 – O5) are decided; see the "Decided" boxes in sections 5 – 7 and Appendix B. What remains are the values
-of the hyperparameters \(\sigma_r\), \(n\), \(g\) and \(L\), which come from sweeps (section 8).
-</p>
-
 <!-- ============================================================ -->
-<h2 id="refs">10. References</h2>
+<h2 id="refs">11. References</h2>
 <p style="font-size:14px;color:var(--muted)">Found with the Consensus literature search on 2026-11-11. Only the abstracts were read.</p>
 <ol style="font-size:15px">
   <li id="r1">Jain AK, Taylor RH. Understanding bone responses in B-mode ultrasound images and automatic bone surface extraction using a Bayesian probabilistic framework. 2004. <a href="https://consensus.app/papers/details/b19c62a0fc2d538dbf1d363eb5038725/">link</a></li>
@@ -1289,13 +1108,17 @@ of the hyperparameters \(\sigma_r\), \(n\), \(g\) and \(L\), which come from swe
 </ol>
 
 <!-- ============================================================ -->
-<h2 id="appendixA">Appendix A. Evidence from tibia images</h2>
+<h2 id="appendixA">Appendix A. September tibia profiles</h2>
+<p>
+The motivation in sections 1 and 3 used the 15 tibia images of the September sweep. Their depth profiles show the empty region under
+the bone.
+</p>
 <figure>
   <img src="figures/tibiaDepthProfiles.png" alt="Fifteen depth profiles, one per tibia image, each with a sharp peak near 235 at the bone echo and a flat level near 16 below it.">
-  <figcaption>Figure 5. Brightness along depth through the bone echo, for the 15 tibia images of
+  <figcaption>Figure 6. Brightness along depth through the bone echo, for the 15 tibia images of
     <code>validSnapshots_20260910_172849.mat</code> (mean of the 10 brightest columns, depth 0 at the echo peak, positive = deeper).
     Below the echo the level is flat at the background value in most images; the lateral images (top row, left) show texture on
-    both sides. The small peak about 23 mm below the echo in some medial and shaft images is likely a reverberation.</figcaption>
+    both sides. The small peak about 23 mm below the echo in some images is likely a reverberation.</figcaption>
 </figure>
 <div class="table-wrap"><table>
   <tr><th>Image group</th><th>Echo peak</th><th>Mean 3 – 10 mm above</th><th>Mean 3 – 10 mm below</th><th>Image median</th></tr>
@@ -1306,50 +1129,47 @@ of the hyperparameters \(\sigma_r\), \(n\), \(g\) and \(L\), which come from swe
 </table></div>
 
 <!-- ============================================================ -->
-<h2 id="appendixB">Appendix B. Design history</h2>
+<h2 id="appendixB">Appendix B. Decisions and design history</h2>
 <p>
-How the design got here, so later readers see the reasoning, not only the result. More detail in <code>notes.md</code>, Design history.
+The design was settled through five open questions (O1 – O5). Their answers are written into the method sections above; this table
+lists them in one place.
+</p>
+<div class="table-wrap"><table>
+  <tr><th>ID</th><th>Question</th><th>Decision</th><th>Section</th></tr>
+  <tr><td>O1</td><td>Tissue level \(t\) in \(S\)</td><td>\(t = b + (p - b)\,h/L\): one full echo below gives \(S = 0\); no setting of its own</td><td>5.2, 8.2</td></tr>
+  <tr><td>O2</td><td>How to give reach</td><td>Blur \(B\) and rescale per image; no distance score</td><td>5.4</td></tr>
+  <tr><td>O3a</td><td>Weight versus the 30° facing filter</td><td>Keep the filter at 30°; a steep weight does the work; only \(n\) is swept</td><td>6.3, 8.3</td></tr>
+  <tr><td>O3b</td><td>Planes that see the bone only at grazing angles</td><td>Weighted mean per plane, every plane counts equally</td><td>6.2, 8.4</td></tr>
+  <tr><td>O3c</td><td>Shape and steepness of the weight</td><td>\(w = c^n\), sweep \(n \in \{0, 14, 24\}\), default 14</td><td>6.5, 8.5</td></tr>
+  <tr><td>O4</td><td>Model name; combination with P-IMLOP</td><td>Stand-alone <code>intensityBoneLikelihood</code>; no combined model for now</td><td>7.4</td></tr>
+  <tr><td>O5</td><td>Echo thickness \(h\)</td><td>0.4 mm, measured on m05 by script</td><td>5.1, 8.1</td></tr>
+</table></div>
+<p>
+How the design got here (more detail in <code>notes.md</code>, Design history):
 </p>
 <ul>
-  <li><strong>2026-11-11.</strong> The literature report listed three approaches: the bone-likelihood map ("A"), reflection at bone
-    thickness ("B") and weighting by how squarely the beam hits the surface ("C").</li>
-  <li><strong>2026-11-13.</strong> "B" turned out to be the reflection score \(R\) inside \(B = R \cdot S\), and also the current
-    smoothing with different settings, so it is documented here and gets no folder of its own. Box versus Gaussian compared with the
-    demo of section 5.1: Gaussian chosen. The echo thickness \(h\) made a fixed, measured parameter rather than a hyperparameter.</li>
-  <li><strong>2026-11-13.</strong> "C" checked against A and B: no overlap, since A and B change the map that is read and C changes how
-    much each point counts. It became the answer to uneven bone brightness (O3). Settled concerns: the normals come from the intensity
-    cost's own geometry step, not from P-IMLOP; the incidence is already computed for every pose; only linear probes for now.</li>
-  <li><strong>2026-11-13.</strong> Document restructured as a method proposal: the three observations of section 3 now lead to the three
-    parts of the method, and incidence weighting is one of them rather than an add-on.</li>
-  <li><strong>2026-11-30.</strong> Reach (O2) decided: blur and rescale. The distance-based score was dropped because finding
-    bone-like pixels is recognition, and the term must not depend on segmentation in any form.</li>
-  <li><strong>2026-12-04.</strong> Tissue level (O1) decided: \(t = b + (p - b)\,h/L\). Tissue can be as bright as bone, but bone is
-    usually thicker, so thickness stays with \(R\) and \(S\) only detects a real echo below. The percentile candidate was dropped. The
-    demo of section 5.2 now uses this rule (\(t \approx 98\) instead of a fixed 45).</li>
-  <li><strong>2026-12-04.</strong> Brightness against incidence measured on m05 (section 6.5), because the bright line seemed to appear
-    only well within 30°. Confirmed: half-fade at about 17 – 19°. Proposed: keep the 30° cut, steep weight, candidates
-    \(n \in \{0, 6, 14\}\). The demo of section 6.4 now allows \(m\) and \(n\) up to 20.</li>
-  <li><strong>2026-12-04.</strong> O3a decided: keep the 30° facing cut as a safety limit and let a steep weight do the work; only
-    \(n\) is swept. O3c (the values of \(n\)) stays open.</li>
-  <li><strong>2026-12-04.</strong> O3b decided: keep the weighted mean per plane (section 6.6). Dividing by the number of points was
-    first suggested; the m05 check showed grazing-only planes are rare (1 of 25) and that this option would tie the evidence to geometry.</li>
-  <li><strong>2026-12-04.</strong> O3c decided: keep \(w = c^n\), sweep \(n \in \{0, 14, 24\}\), default 14 (section 6.7). Cost slices on
-    m05 changed the earlier proposal \(\{0, 6, 14\}\): \(n = 6\) is close to off, and the useful limit is set by how many points still
-    count, not by the fit to the fade curve. A smooth step behaved like \(n = 24\). The demo of section 6.4 now allows \(m\) and \(n\) up
-    to 30.</li>
-  <li><strong>2026-12-04.</strong> O4 decided: a stand-alone cost model named <code>intensityBoneLikelihood</code>, no combined P-IMLOP
-    model for now (section 7.3). Also considered: <code>boneLikelihood</code>, <code>boneEcho</code>, <code>intensityLikelihood</code>.
-    The <code>intensity</code> prefix groups it with <code>intensityLine</code>.</li>
-  <li><strong>2026-12-04.</strong> O5 decided: \(h = 0.4\) mm, measured on m05 by script (section 5.1) instead of by hand; median
-    0.43 mm, rounded. The earlier guesses (1 mm, 2.4 mm) were 2 – 6 times too large. It also corrected the premise of O1: the bone
-    echo is no thicker than other bright lines of the same brightness, it only saturates more. The O1 rule still works, so it stays;
-    its guessed sanity range is dropped, and 3 mm is proposed as the starting gap. All open points are now decided.</li>
-  <li><strong>2026-12-04.</strong> Map storage: only \(\hat B\) is kept in the optimization data, as one <code>single</code> map per
-    plane. Storing \(R\), \(S\) and \(\hat B\) in double precision for inspection would take about 145 – 240 MB for 15 – 25 images;
-    demos recompute \(R\) and \(S\) instead (section 7.2).</li>
-  <li><strong>2026-12-04.</strong> Window length \(L\) rounded from 6.4 to 6 mm: the 6.4 mm only came from the demo's 0.8 mm rows.
-    \(L\) stays a hyperparameter and 6 mm is the start of its sweep; the tissue-level fraction becomes about 0.067. Rerunning the
-    m05 \(S\) check with 6 mm left the medians unchanged. The demos keep 6.4 mm.</li>
+  <li><strong>2026-11-11.</strong> A literature report listed three approaches: the bone-likelihood map, smoothing at the bone echo
+    thickness, and weighting by how squarely the beam hits the surface.</li>
+  <li><strong>2026-11-13.</strong> The second approach turned out to be the reflection score \(R\) inside the map (and today's smoothing
+    with other settings); the third became the incidence weight, which changes how much points count and so does not overlap with the
+    map. Gaussian chosen over a box for \(R\); \(h\) made a fixed, measured parameter. The document was restructured around the three
+    observations of section 3.</li>
+  <li><strong>2026-11-30.</strong> Reach decided (O2). The distance-based score was dropped because finding bone-like pixels is
+    recognition.</li>
+  <li><strong>2026-12-04.</strong> Tissue level decided (O1); a percentile rule was dropped because it has no physical meaning and is
+    sensitive when tissue is only a few grey levels above background.</li>
+  <li><strong>2026-12-04.</strong> Echo fade with tilt measured on m05: half-fade at 17 – 19°, much faster than first assumed. The first
+    weight candidates \(\{0, 2, 4\}\), then \(\{0, 6, 14\}\), were replaced by \(\{0, 14, 24\}\) after the cost-slice check (O3a – O3c).
+    Dividing the plane evidence by the number of points was first suggested and then rejected on the m05 check (O3b).</li>
+  <li><strong>2026-12-04.</strong> Model name decided (O4). Echo thickness measured (O5): the earlier guesses (1 mm, 2.4 mm) were 2 – 6
+    times too large, and the measurement corrected an earlier premise that bone is thicker than other bright lines; it only saturates
+    more. The tissue-level rule still works, so it stayed; a guessed 0.1 – 0.4 sanity range for its fraction was dropped and 3 mm was
+    proposed as the starting gap.</li>
+  <li><strong>2026-12-04.</strong> Map storage: only \(\hat B\) is kept, in single precision (storing \(R\), \(S\) and \(\hat B\) in
+    double would take about 145 – 240 MB for 15 – 25 images). The window length \(L\) was rounded from 6.4 mm (an artefact of the
+    demo's 0.8 mm rows) to 6 mm and marked a hyperparameter.</li>
+  <li><strong>2026-12-04.</strong> This document was reorganized: method sections explain the concepts and state the chosen values, all
+    m05 checks are collected in section 8, and the decisions are listed here.</li>
 </ul>
 
 </main>

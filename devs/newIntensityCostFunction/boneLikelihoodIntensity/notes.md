@@ -556,15 +556,15 @@ bone stays bright and the layer lines fade.
 - m05 cost slices with a stand-in map: the incidence weight deepens the valley by 18% at $n = 14$
   and 27% at $n = 24$ without moving it; effective points in the worst plane 75% and 57% (see
   Steepness of the incidence weight).
-- Bone echo thickness along depth: under 1 mm in the September tibia depth profiles (Figure 5 of
-  the HTML). Measured on m05: 0.43 mm at half height (femur 0.40, tibia 0.45), no thicker than
+- Bone echo thickness along depth: under 1 mm in the September tibia depth profiles (Figure 6,
+  Appendix A of the HTML). Measured on m05: 0.43 mm at half height (femur 0.40, tibia 0.45), no thicker than
   other bright lines of the same brightness; $S$ with $h = 0.4$ mm and $g = 3$ mm gives bone a median
   of 0.99 and other bright lines 0.00 (see Echo thickness).
 
 ## References
 
 Literature behind the clues and the "read a bone-enhanced image under the predicted surface"
-approach: see section 10 of `boneLikelihoodMap.html` (Jain 2004; Foroughi 2007; Jia 2016;
+approach: see section 11 of `boneLikelihoodMap.html` (Jain 2004; Foroughi 2007; Jia 2016;
 Pandey 2018; Brendel 2002/2003; Tümer 2018; Penney 2006; Karamalis 2012; Hacihaliloglu 2009/2011).
 
 Related code: `functions/bonePoseOptimization/costModels/cost_intensityLine.m`,
@@ -652,3 +652,6 @@ Short record of how the design got here, so later readers see the reasoning, not
   $\sigma_r$), and 6 mm is the start of its sweep. The tissue-level fraction becomes
   $h/L \approx 0.067$. The m05 $S$ check was rerun with 6 mm: medians unchanged (bone 0.99, other
   lines 0.00 at $g = 3$ mm). The HTML demos keep 6.4 mm, which fits their 0.8 mm rows.
+- **2026-12-04.** `boneLikelihoodMap.html` reorganized: the method sections (5–7) explain the
+  concepts and state the chosen values, all m05 checks are collected in section 8 ("Evidence from
+  our data"), and the O1–O5 decisions are listed in one table in Appendix B.
