@@ -48,7 +48,7 @@ maxHalfWidthMm = 5;      % stop walking from the peak after this distance (no cl
 minContrast    = 0.3;    % keep echoes whose peak rises at least this fraction of (p - b) above b
 squareAngleDeg = 10;     % "square to the beam" for the h estimate
 decidedHMm     = 0.4;    % the value recorded in notes.md (measured median, rounded); used for the S check
-windowMm       = 6.4;    % window length L of S, for the tissue-level fraction h / L
+windowMm       = 6;      % window length L of S (start of its sweep), for the tissue-level fraction h / L
 angleBinEdges  = [0 5 10 15 20 30];
 
 %% MEASURE THE HALF-HEIGHT WIDTH OF THE ECHO IN EVERY USABLE COLUMN

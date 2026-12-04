@@ -165,10 +165,11 @@ $$t = b + (p - b)\,\frac{h}{L}
 - No new setting: $b$ and $p$ are per-image statistics, $h$ is measured once (O5) and $L$ is
   already a setting. No pixel is classified, so it stays filters only.
 
-**Values** with $L = 6.4$ mm: $(t-b)/(p-b) = h/L = 0.0625$ for the measured $h = 0.4$ mm (O5);
-0.38 for the demo value $h = 2.4$ mm. An earlier sanity range of 0.1–0.4 was a guess and is
-dropped: the m05 check (section Echo thickness) shows that at 0.0625 $S$ still separates bone
-echoes (median $S$ 0.99 with a 3 mm gap) from other bright lines above them (median 0.00).
+**Values** with the starting window $L = 6$ mm: $(t-b)/(p-b) = h/L \approx 0.067$ for the measured
+$h = 0.4$ mm (O5). $L$ is a hyperparameter, so the fraction changes with it in a sweep. An earlier
+sanity range of 0.1–0.4 was a guess and is dropped: the m05 check (section Echo thickness) shows
+that at about 0.067 $S$ still separates bone echoes (median $S$ 0.99 with a 3 mm gap) from other
+bright lines above them (median 0.00).
 
 **Not solved by any pixel filter.** Bright, thick tissue with nothing below looks like bone to
 both $R$ and $S$. Only the pose can separate that case: the predicted line has the bone's shape,
@@ -215,16 +216,16 @@ a person picking profiles by hand:
   (0.28 / 0.27 mm at 100–150, 0.32 / 0.34 at 150–200, 0.35 / 0.31 at 200–250). The bone only looks
   thicker because it saturates (56% clipped, other lines 0%; median peak 253 against 94). On this
   probe the thickness clue of $R$ therefore adds nothing beyond brightness.
-- **$S$ with $h = 0.4$ mm** ($t$ by the O1 rule, $L = 6.4$ mm), per column profile:
+- **$S$ with $h = 0.4$ mm** ($t$ by the O1 rule, $L = 6$ mm), per column profile:
 
   | Gap $g$ | Bone: median $S$ (share > 0.5) | Other lines: median $S$ (share > 0.5) |
   |---|---|---|
-  | 1 mm | 0.77 (83%) | 0.00 (9%) |
-  | 3 mm | 0.99 (100%) | 0.00 (8%) |
+  | 1 mm | 0.77 (83%) | 0.00 (11%) |
+  | 3 mm | 0.99 (100%) | 0.00 (9%) |
 
 **Decision.** $h = 0.4$ mm (`boneEchoThicknessMm`, the measured median rounded), one value for both
 bones. Then $\sigma_d = h/\sqrt{2\pi} \approx 0.16$ mm (about 3 pixels), so $R$ is close to the
-rescaled image brightness, and $t$ sits at $b + 0.0625\,(p - b)$. Rerun the script when the probe or
+rescaled image brightness, and $t$ sits at $b + 0.067\,(p - b)$ for the starting $L = 6$ mm. Rerun the script when the probe or
 scanner settings change. Two consequences: telling bone from layer lines rests mostly on $S$, which
 does it well on m05; and $g = 3$ mm is a good starting value for the gap, because of the trailing
 echoes.
@@ -422,7 +423,7 @@ with P-IMLOP; it is not proof of better accuracy.
 | $t$ | – (computed) | image | $b + (p - b)\,h/L$, see Tissue level | decided |
 | $h$ → $\sigma_d$ | `boneEchoThicknessMm` | probe and scanner setting | 0.4 mm, measured on m05 with `measureBoneEchoThickness.m` (O5); 2.4 mm in the demos as an illustration | decided |
 | $g$ | `belowGapMm` | dataset | just larger than bone band + trailing echoes ($\tau$); start at 3 mm (m05: trailing echoes under 24% of bone echoes) | proposed (hyperparameter) |
-| $L$ | `belowWindowMm` | dataset | 6.4 mm; must stop above the reverberation line (about one bone depth further down) | proposed |
+| $L$ | `belowWindowMm` | dataset | start at 6 mm (rounded; the earlier 6.4 mm came from the demo's 0.8 mm rows); must stop above the reverberation line (about one bone depth further down) | proposed (hyperparameter) |
 | $L_{\min}$ | `belowWindowMinMm` | dataset | 3 mm | proposed |
 | $n$ | `incidenceWeightExponent` | dataset | 0 = off (plain mean); sweep 0, 14, 24; default 14 (see Steepness of the incidence weight) | decided (hyperparameter) |
 | $\sigma_r$ | `reachSigmaMm` | dataset | width of the reach blur; 0 = off (sharp $B$) | proposed (hyperparameter) |
@@ -646,3 +647,8 @@ Short record of how the design got here, so later readers see the reasoning, not
   inspection, but that is about 145–240 MB for 15–25 images, copied wherever `data` goes (for
   example to parallel workers). Demos and checks recompute $R$ and $S$ with the map function
   instead; the stored data drops to about 24–40 MB.
+- **2026-12-04.** Window length $L$ rounded from 6.4 mm to 6 mm. The 6.4 mm came only from the demo's
+  8 rows of 0.8 mm, so it was an arbitrary value; $L$ stays a hyperparameter (like $g$ and
+  $\sigma_r$), and 6 mm is the start of its sweep. The tissue-level fraction becomes
+  $h/L \approx 0.067$. The m05 $S$ check was rerun with 6 mm: medians unchanged (bone 0.99, other
+  lines 0.00 at $g = 3$ mm). The HTML demos keep 6.4 mm, which fits their 0.8 mm rows.

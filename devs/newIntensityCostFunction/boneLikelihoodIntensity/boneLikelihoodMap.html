@@ -771,16 +771,16 @@ A window of length \(L\) that holds exactly one full echo of thickness \(h\) and
   <li>No new setting: \(b\) and \(p\) come from each image, \(h\) is measured once (O5), and \(L\) is already a setting.</li>
 </ul>
 <div class="table-wrap"><table>
-  <tr><th>Echo thickness \(h\)</th><th>\(\dfrac{t - b}{p - b}\) with \(L = 6.4\) mm</th></tr>
-  <tr><td>0.4 mm (measured on m05, O5)</td><td>0.0625</td></tr>
-  <tr><td>2.4 mm (demo value)</td><td>0.38</td></tr>
+  <tr><th>Echo thickness \(h\)</th><th>Window \(L\)</th><th>\(\dfrac{t - b}{p - b}\)</th></tr>
+  <tr><td>0.4 mm (measured on m05, O5)</td><td>6 mm (start of its sweep)</td><td>0.067</td></tr>
+  <tr><td>2.4 mm (demo value)</td><td>6.4 mm (demo value)</td><td>0.38</td></tr>
 </table></div>
 <div class="callout">
   <div class="callout-title">Decided (O1, 2026-12-04): the tissue level follows from \(b\), \(p\), \(h\) and \(L\)</div>
   The rule has a physical meaning ("one full echo below gives \(S = 0\)"), classifies no pixel, and adds nothing to tune or sweep.
   The earlier candidate, a percentile of the pixels above background, was dropped: its percentile has no physical meaning, it is
   sensitive when tissue is only a few grey levels above background (16 – 31 against 16 in the September tibia images), and it
-  describes typical tissue, which is not what \(S\) needs. Checked on m05 with the measured \(h = 0.4\) mm (fraction 0.0625; an
+  describes typical tissue, which is not what \(S\) needs. Checked on m05 with the measured \(h = 0.4\) mm and \(L = 6\) mm (fraction 0.067; an
   earlier guessed sanity range of 0.1 – 0.4 is dropped): along single column profiles, bone echoes get a median \(S\) of 0.99 with a
   3 mm gap (0.77 with 1 mm), other bright lines above the bone 0.00. The 3 mm gap is the better start because of trailing echoes.
 </div>
@@ -826,7 +826,8 @@ white = 1, black = 0.
 <p>
 Things to try: compare the layer line with the bone; tick "Trailing echoes" and see the bone fade in the \(B\) map at
 \(g = 0.8\) mm; then raise the gap to 4 mm and see it return. Demo settings: \(\Delta_v = 0.8\) mm, \(b = 16\), \(p = 235\),
-\(h = 2.4\) mm (\(\sigma_d \approx 0.96\) mm; an illustration, our probe measures 0.4 mm), \(L = 6.4\) mm, so
+\(h = 2.4\) mm (\(\sigma_d \approx 0.96\) mm; an illustration, our probe measures 0.4 mm), \(L = 6.4\) mm (8 demo rows; the
+real setting starts at 6 mm), so
 \(t = b + (p - b)\,h/L \approx 98\). The layer line has only
 faint speckle below, so it is told apart from the bone mainly by \(R\) (it is thin), while \(S\) stays fairly high for it.
 </p>
@@ -1182,7 +1183,7 @@ it.
   <tr><td>Tissue level \(t\)</td><td>image</td><td>Computed: \(t = b + (p - b)\,h/L\), the window mean with one full echo below (section 5.2, O1). No setting of its own.</td><td>≈ 98</td></tr>
   <tr><td>Echo thickness \(h\) (sets \(\sigma_d\))</td><td>probe and scanner setting</td><td>Fixed parameter: 0.4 mm, measured on m05 (section 5.1, O5). Not swept.</td><td>2.4 mm (\(\sigma_d \approx 0.96\) mm), an illustration</td></tr>
   <tr><td>Gap \(g\)</td><td>dataset</td><td>Just larger than the bone band plus trailing echoes, \(\tau\). Start at 3 mm (m05: trailing echoes under 24% of bone echoes; section 5.2).</td><td>0.8 – 4 mm</td></tr>
-  <tr><td>Window length \(L\)</td><td>dataset</td><td>Long enough to average out speckle; short enough to stop above the reverberation line, which appears about one bone depth further down (≈ 20 mm in the tibia images).</td><td>6.4 mm</td></tr>
+  <tr><td>Window length \(L\)</td><td>dataset</td><td>Long enough to average out speckle; short enough to stop above the reverberation line, which appears about one bone depth further down (≈ 20 mm in the tibia images). A hyperparameter; its sweep starts at 6 mm.</td><td>6.4 mm (8 demo rows)</td></tr>
   <tr><td>Minimum window \(L_{\min}\)</td><td>dataset</td><td>A few speckle sizes.</td><td>3 mm</td></tr>
   <tr><td>Reach width \(\sigma_r\)</td><td>dataset</td><td>Width of the blur before the rescale (section 5.4). 0 turns reach off. A hyperparameter, chosen by sweep.</td><td>–</td></tr>
   <tr><td>Incidence weight exponent \(n\)</td><td>dataset</td><td>0 turns the weighting off. Sweep 0, 14, 24; default 14 (section 6.7, O3c).</td><td>4</td></tr>
@@ -1346,6 +1347,9 @@ How the design got here, so later readers see the reasoning, not only the result
   <li><strong>2026-12-04.</strong> Map storage: only \(\hat B\) is kept in the optimization data, as one <code>single</code> map per
     plane. Storing \(R\), \(S\) and \(\hat B\) in double precision for inspection would take about 145 – 240 MB for 15 – 25 images;
     demos recompute \(R\) and \(S\) instead (section 7.2).</li>
+  <li><strong>2026-12-04.</strong> Window length \(L\) rounded from 6.4 to 6 mm: the 6.4 mm only came from the demo's 0.8 mm rows.
+    \(L\) stays a hyperparameter and 6 mm is the start of its sweep; the tissue-level fraction becomes about 0.067. Rerunning the
+    m05 \(S\) check with 6 mm left the medians unchanged. The demos keep 6.4 mm.</li>
 </ul>
 
 </main>
